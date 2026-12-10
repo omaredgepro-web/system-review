@@ -445,11 +445,25 @@
 
             <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px;">
               <label style="font-size: 13px; color: var(--text-muted);">عدد الطلبات المستهدف لكل شخص (اختياري):</label>
-              <input type="number" id="csv-dist-target-input" class="filter-select" min="1" placeholder="مثال: 100" style="width: 130px; padding: 6px 10px; font-size: 13px;">
+              <input type="number" id="csv-dist-target-input" class="filter-select" min="1" value="100" placeholder="مثال: 100" style="width: 130px; padding: 6px 10px; font-size: 13px;">
               <button class="btn btn-secondary" onclick="selectAllCsvDistUsers(true)" style="padding: 6px 12px; font-size: 12px;">تحديد الكل</button>
               <button class="btn btn-secondary" onclick="selectAllCsvDistUsers(false)" style="padding: 6px 12px; font-size: 12px;">إلغاء تحديد الكل</button>
               <button class="btn btn-primary" onclick="runBalancedCsvDistribution()" style="width: auto; padding: 8px 16px;">⚖️ توزيع تلقائي متوازن الآن</button>
+              <button class="btn btn-primary" onclick="runSmartCsvDistribution()" style="width: auto; padding: 8px 16px; background: var(--badge-accept-text);">⚡ توزيع ذكي سريع</button>
             </div>
+
+            <details id="smart-dist-panel" style="margin-bottom: 16px; padding: 10px 12px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;">
+              <summary style="cursor: pointer; font-size: 13px; font-weight: 700;">⚡ قواعد التوزيع الذكي (عدد المراجعين لكل شركة)</summary>
+              <p style="font-size: 12px; color: var(--text-muted); margin: 8px 0 10px;">
+                نفس التوزيع المتوازن ونفس التارجت بالظبط. كل قاعدة بتجمع كل الشركات اللي بتطابقها في مجموعة واحدة وتديها لعدد المراجعين المحدد بس (يعني كل المديريات مع بعض بتروح لشخص واحد). وكل يوم توزيع جديد، المراجعين بيتبدلوا عشوائي: اللي خد مجموعة امبارح بياخد حاجة تانية النهارده. الكلمة بتتطابق لو موجودة في اسم الشركة (ممكن أكتر من كلمة بينهم فاصلة، زي: فيرتكس, vertex). عدد المراجعين أو عدد الطلبات لو سبته فاضي يبقى "الكل". لو كتبت عدد طلبات (مثلاً فيرتكس 400) بيتاخد الأقدم حسب تاريخ إرسال الشركة الأول، والباقي بيفضل من غير توزيع. الشركات اللي مش في القواعد بتتوزع عادي على الكل.
+              </p>
+              <div id="smart-dist-rules-list" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px;"></div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary" onclick="addSmartDistRule()" style="padding: 5px 12px; font-size: 12px;">➕ إضافة قاعدة</button>
+                <button type="button" class="btn btn-secondary" onclick="resetSmartDistRules()" style="padding: 5px 12px; font-size: 12px;">↩️ رجوع للقواعد الافتراضية</button>
+              </div>
+              <div id="smart-dist-matches" style="font-size: 12px; color: var(--text-muted); margin-top: 10px;"></div>
+            </details>
 
             <div id="csv-dist-users-list" style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; max-height: 160px; overflow-y: auto; padding: 10px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;"></div>
 

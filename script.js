@@ -5318,6 +5318,7 @@ function buildReviewerBreakdownHtml(reviewerUsername) {
 let csvDistUserSelection = null;
 
 function populateCsvDistUsersList() {
+  renderSmartDistRules();
   const container = document.getElementById('csv-dist-users-list');
 
   if (!csvDistUserSelection) {
@@ -5438,6 +5439,374 @@ function runBalancedCsvDistribution() {
   sortParsedCsvDataByReviewer(selectedUsers);
   renderCsvPreview(parsedCsvData);
   renderCsvDistSummary(counts, distributableRows.length - assignedCount + alreadyAssignedCount);
+}
+
+// ===================== ⚡ التوزيع الذكي السريع =====================
+// نفس منطق التوزيع المتوازن (خلط الشركات والحالات + التارجت لكل شخص)، بس بقيود:
+// كل قاعدة = مجموعة واحدة بتتقسم على عدد محدد من المراجعين بس (كل المديريات مع بعض لشخص واحد مثلاً).
+// وكل يوم توزيع، اللي خد المجموعة آخر مرة بيتنقل لحاجة تانية (بترتيب عشوائي).
+const SMART_DIST_RULES_KEY = 'smart_dist_rules_v1';
+const DEFAULT_SMART_DIST_RULES = [
+  { keywords: 'فيرتكس, vertex', reviewers: 4, max: '' },
+  { keywords: 'اشرف طلعت', reviewers: 2, max: '' },
+  { keywords: 'مركز معلومات شبكات مرافق المنيا', reviewers: 2, max: '' },
+  { keywords: 'مديرية', reviewers: 1, max: '' },
+];
+
+function normalizeArabicForMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0640]/g, '') // تشكيل وتطويل
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, '');
+}
+
+function getSmartDistRules() {
+  const saved = _readCache(SMART_DIST_RULES_KEY);
+  return Array.isArray(saved) ? saved : DEFAULT_SMART_DIST_RULES.map(r => ({ ...r }));
+}
+
+function saveSmartDistRules(rules) {
+  _writeCache(SMART_DIST_RULES_KEY, rules);
+  renderSmartDistMatches();
+}
+
+function renderSmartDistRules() {
+  const container = document.getElementById('smart-dist-rules-list');
+  if (!container) return;
+  const rules = getSmartDistRules();
+  if (rules.length === 0) {
+    container.innerHTML = `<p style="font-size: 12px; color: var(--text-muted);">مفيش قواعد، كل الشركات هتتوزع عادي.</p>`;
+  } else {
+    container.innerHTML = rules.map((r, i) => `
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <input type="text" class="filter-select" value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة أو جزء منه" onchange="updateSmartDistRule(${i}, 'keywords', this.value)" style="flex: 1; min-width: 180px; padding: 6px 10px; font-size: 13px;">
+        <label style="font-size: 12px; color: var(--text-muted);">عدد المراجعين:</label>
+        <input type="number" class="filter-select" min="1" value="${r.reviewers || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)" style="width: 70px; padding: 6px 8px; font-size: 13px;">
+        <label style="font-size: 12px; color: var(--text-muted);">عدد الطلبات المطلوب توزيعها:</label>
+        <input type="number" class="filter-select" min="1" value="${r.max || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'max', this.value)" style="width: 80px; padding: 6px 8px; font-size: 13px;">
+        <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 4px 10px; font-size: 12px;">🗑️</button>
+      </div>`).join('');
+  }
+  renderSmartDistMatches();
+}
+
+function updateSmartDistRule(index, field, value) {
+  const rules = getSmartDistRules();
+  if (!rules[index]) return;
+  // عدد المراجعين أو الحد الأقصى للطلبات: لو اتساب فاضي يبقى "الكل" (من غير قيد)
+  rules[index][field] = (field === 'reviewers' || field === 'max') ? (Math.max(0, parseInt(value, 10) || 0) || '') : value;
+  saveSmartDistRules(rules);
+}
+
+function addSmartDistRule() {
+  const rules = getSmartDistRules();
+  rules.push({ keywords: '', reviewers: '', max: '' });
+  saveSmartDistRules(rules);
+  renderSmartDistRules();
+}
+
+function removeSmartDistRule(index) {
+  const rules = getSmartDistRules();
+  rules.splice(index, 1);
+  saveSmartDistRules(rules);
+  renderSmartDistRules();
+}
+
+function resetSmartDistRules() {
+  saveSmartDistRules(DEFAULT_SMART_DIST_RULES.map(r => ({ ...r })));
+  renderSmartDistRules();
+}
+
+// بيرجع رقم أول قاعدة بتطابق اسم الشركة (أو -1 لو مفيش قاعدة بتطابقها)
+function getSmartDistRuleIndex(company, rules) {
+  const normCompany = normalizeArabicForMatch(company);
+  for (let i = 0; i < rules.length; i++) {
+    const keywords = String(rules[i].keywords || '').split(/[,،]/).map(normalizeArabicForMatch).filter(Boolean);
+    if (keywords.some(k => normCompany.includes(k))) return i;
+  }
+  return -1;
+}
+
+// مفتاح ثابت لكل قاعدة (عشان نفتكر مين خدها في الأيام اللي فاتت حتى لو ترتيب القواعد اتغير)
+function getSmartDistRuleKey(rule) {
+  return String(rule.keywords || '').split(/[,،]/).map(normalizeArabicForMatch).filter(Boolean).sort().join('|');
+}
+
+// سجل التبديل اليومي: لكل قاعدة، مين خدها في كل تاريخ توزيع
+const SMART_DIST_HISTORY_KEY = 'smart_dist_history_v1';
+function getSmartDistHistory() { return _readCache(SMART_DIST_HISTORY_KEY) || {}; }
+
+// المراجعين اللي خدوا القاعدة دي في آخر يوم توزيع قبل التاريخ الحالي
+function getSmartDistPreviousUsers(history, ruleKey, currentDate) {
+  const entries = (history[ruleKey] || []).filter(e => e.date !== currentDate).sort((x, y) => (x.date < y.date ? 1 : -1));
+  return entries.length > 0 ? entries[0].users : [];
+}
+
+function recordSmartDistHistory(history, ruleKey, currentDate, users) {
+  const list = (history[ruleKey] || []).filter(e => e.date !== currentDate);
+  list.push({ date: currentDate, users });
+  list.sort((x, y) => (x.date < y.date ? -1 : 1));
+  history[ruleKey] = list.slice(-14); // نحتفظ بآخر أسبوعين بس
+}
+
+// ===== تاريخ إرسال الشركة: اكتشاف العمود وتحويل التاريخ لرقم للترتيب (الأقدم الأول) =====
+function findCsvSendDateKey(rows) {
+  if (!rows || rows.length === 0) return null;
+  const keys = Object.keys(rows[0]);
+  const norm = k => normalizeArabicForMatch(k);
+  const isSend = k => /ارسال|send/.test(norm(k));
+  return keys.find(k => isSend(k) && /تاريخ|date/.test(norm(k))) || keys.find(isSend) || null;
+}
+
+function parseSendDateTs(value) {
+  if (value === null || value === undefined || value === '') return NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') {
+    // رقم تسلسلي من إكسيل (أيام من 1899-12-30)
+    return value > 20000 && value < 80000 ? Math.round((value - 25569) * 86400000) : NaN;
+  }
+  let str = String(value).trim().replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  if (!str) return NaN;
+  if (/^\d{5}(\.\d+)?$/.test(str)) return parseSendDateTs(parseFloat(str));
+  let m = str.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|ص|م)?)?/i);
+  let y, mo, d, hh = 0, mi = 0, ss = 0, ap = '';
+  if (m) {
+    [y, mo, d] = [+m[1], +m[2], +m[3]];
+    hh = +(m[4] || 0); mi = +(m[5] || 0); ss = +(m[6] || 0); ap = m[7] || '';
+  } else {
+    m = str.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|ص|م)?)?/i);
+    if (!m) { const t = Date.parse(str); return isNaN(t) ? NaN : t; }
+    let a = +m[1], b = +m[2];
+    y = +m[3]; if (y < 100) y += 2000;
+    // نفس اتفاقية باقي التطبيق: شهر/يوم، إلا لو أول رقم أكبر من 12 يبقى يوم/شهر
+    if (a > 12) { d = a; mo = b; } else { mo = a; d = b; }
+    hh = +(m[4] || 0); mi = +(m[5] || 0); ss = +(m[6] || 0); ap = m[7] || '';
+  }
+  if (/pm|م/i.test(ap) && hh < 12) hh += 12;
+  if (/am|ص/i.test(ap) && hh === 12) hh = 0;
+  return Date.UTC(y, mo - 1, d, hh, mi, ss);
+}
+
+function formatSendDateTs(ts) {
+  return isNaN(ts) ? '—' : new Date(ts).toISOString().slice(0, 10);
+}
+
+function shuffleArray(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// معاينة: المجموعات (القواعد) اللي ليها طلبات في الملف الحالي
+function renderSmartDistMatches() {
+  const container = document.getElementById('smart-dist-matches');
+  if (!container) return;
+  if (!parsedCsvData || parsedCsvData.length === 0) { container.innerHTML = ''; return; }
+  const rules = getSmartDistRules();
+  const sendKey = findCsvSendDateKey(parsedCsvData);
+  const sendInfo = sendKey
+    ? `<div>📅 عمود تاريخ الإرسال المكتشف: <b>${sendKey}</b> (الأقدم بياخد الأولوية)</div>`
+    : `<div style="color: var(--badge-hold-text);">⚠️ مفيش عمود لتاريخ إرسال الشركة في الملف، فالترتيب هيبقى زي ما هو في الملف.</div>`;
+  const groups = {};
+  parsedCsvData.forEach(row => {
+    const c = getCsvRowCompany(row);
+    const idx = getSmartDistRuleIndex(c, rules);
+    if (idx < 0) return;
+    if (!groups[idx]) groups[idx] = { n: 0, companies: new Set() };
+    groups[idx].n++;
+    groups[idx].companies.add(c);
+  });
+  const keys = Object.keys(groups);
+  container.innerHTML = sendInfo + (keys.length === 0
+    ? '<div>مفيش شركات في الملف الحالي بتطابق القواعد.</div>'
+    : keys.map(i => {
+        const r = rules[i], g = groups[i];
+        const lim = parseInt(r.reviewers, 10) || 0;
+        const max = parseInt(r.max, 10) || 0;
+        const who = lim ? `${lim} ${lim === 1 ? 'مراجع' : 'مراجعين'}` : 'كل المراجعين';
+        const howMany = max ? `هيتوزع ${Math.min(max, g.n)} من ${g.n}` : `${g.n} طلب`;
+        return `<div>• ${r.keywords}: ${howMany} من ${g.companies.size} ${g.companies.size === 1 ? 'شركة' : 'شركات'} ← ${who}</div>`;
+      }).join(''));
+}
+
+// خلط صفوف بالتبادل بين الشركات وحالات المراجعة (نفس طريقة التوزيع المتوازن)
+function interleaveCsvRowsByCompanyAndStatus(rows) {
+  const pools = {};
+  const order = [];
+  rows.forEach(row => {
+    const company = getCsvRowCompany(row);
+    const statusKey = row.status || row['الحالة'] || row['حالة المراجعة'] || 'غير محدد';
+    if (!pools[company]) { pools[company] = {}; order.push(company); }
+    if (!pools[company][statusKey]) pools[company][statusKey] = [];
+    pools[company][statusKey].push(row);
+  });
+  const out = [];
+  let more = true;
+  while (more) {
+    more = false;
+    for (const company of order) {
+      for (const key of Object.keys(pools[company])) {
+        if (pools[company][key].length > 0) { out.push(pools[company][key].shift()); more = true; }
+      }
+    }
+  }
+  return out;
+}
+
+function runSmartCsvDistribution() {
+  if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
+  if (!ensureCsvUploadDateSelected()) return;
+  if (!parsedCsvData || parsedCsvData.length === 0) { alert('برجاء رفع ملف CSV أولاً.'); return; }
+
+  const selectedUsers = Array.from(document.querySelectorAll('.csv-dist-user-checkbox:checked')).map(cb => cb.value);
+  if (selectedUsers.length === 0) { alert('برجاء اختيار مراجع واحد على الأقل للتوزيع.'); return; }
+
+  const targetPerPerson = parseInt(document.getElementById('csv-dist-target-input').value, 10) || 0;
+  const cap = targetPerPerson > 0 ? targetPerPerson : Infinity;
+  const rules = getSmartDistRules();
+  const currentDate = document.getElementById('csv-upload-date-input').value;
+  const history = getSmartDistHistory();
+
+  const distributableRows = parsedCsvData.filter(row => !row.reviewer && !(row['المراجع']));
+  const alreadyAssignedCount = parsedCsvData.length - distributableRows.length;
+  const reviewerColKey = (distributableRows[0] && 'المراجع' in distributableRows[0]) ? 'المراجع' : 'reviewer';
+
+  const counts = {};
+  selectedUsers.forEach(u => counts[u] = 0);
+  // ترتيب عشوائي للمراجعين كل مرة، عشان التعادل يتكسر بشكل مختلف كل يوم
+  const tieOrder = shuffleArray(selectedUsers);
+  const tieRank = {};
+  tieOrder.forEach((u, i) => tieRank[u] = i);
+  let rotation = 0;
+  const pickLeastLoaded = (candidates) => {
+    let best = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const u = candidates[(rotation + i) % candidates.length];
+      if (counts[u] >= cap) continue;
+      if (best === null || counts[u] < counts[best]) best = u;
+    }
+    return best;
+  };
+  const assign = (row, user) => {
+    row[reviewerColKey] = user;
+    row.reviewer = user;
+    counts[user]++;
+    rotation = (rotation + 1) % selectedUsers.length;
+  };
+
+  // تقسيم الطلبات: كل قاعدة = مجموعة واحدة (مثلاً كل المديريات مع بعض مجموعة واحدة) / وباقي الشركات عادي
+  const constrained = {};
+  const freeRows = [];
+  distributableRows.forEach(row => {
+    const company = getCsvRowCompany(row);
+    const idx = getSmartDistRuleIndex(company, rules);
+    if (idx < 0) { freeRows.push(row); return; }
+    if (!constrained[idx]) {
+      constrained[idx] = {
+        label: rules[idx].keywords,
+        ruleKey: getSmartDistRuleKey(rules[idx]),
+        limit: parseInt(rules[idx].reviewers, 10) || selectedUsers.length, // فاضي = كل المراجعين
+        max: parseInt(rules[idx].max, 10) || 0, // فاضي = كل الطلبات
+        rows: []
+      };
+    }
+    constrained[idx].rows.push(row);
+  });
+
+  const sendKey = findCsvSendDateKey(parsedCsvData);
+  const sendTs = row => (sendKey ? parseSendDateTs(row[sendKey]) : NaN);
+
+  // 1) المجموعات المقيدة الأول: الأضيق (أقل عدد مراجعين) ثم الأكبر حجمًا
+  const smartReport = [];
+  const usedToday = new Set(); // اللي خد مجموعة مقيدة النهارده، نحاول منديهوش مجموعة تانية
+  let leftover = 0;
+  Object.values(constrained)
+    .sort((a, b) => a.limit - b.limit || b.rows.length - a.rows.length)
+    .forEach(({ label, ruleKey, limit, max, rows: allGroupRows }) => {
+      // ترتيب الطلبات بتاريخ إرسال الشركة: الأقدم الأول (اللي مفيش له تاريخ في الآخر)، وبعدين ناخد العدد المطلوب بس
+      const sorted = allGroupRows
+        .map((row, i) => ({ row, i, ts: sendTs(row) }))
+        .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+      const picked = max > 0 ? sorted.slice(0, max) : sorted;
+      const rows = picked.map(x => x.row);
+      const skipped = allGroupRows.length - rows.length; // اللي برة العدد المطلوب، بيفضل من غير مراجع
+      const k = Math.min(limit, selectedUsers.length);
+      const previous = new Set(getSmartDistPreviousUsers(history, ruleKey, currentDate));
+      // الأولوية: اللي مخدش مجموعة مقيدة تانية النهارده (عشان التوازن)، بعدين اللي مخدش المجموعة دي آخر يوم،
+      // بعدين الأقل حِملًا، والتعادل بترتيب عشوائي
+      let candidates = selectedUsers
+        .filter(u => counts[u] < cap)
+        .sort((a, b) =>
+          (usedToday.has(a) ? 1 : 0) - (usedToday.has(b) ? 1 : 0) ||
+          (previous.has(a) ? 1 : 0) - (previous.has(b) ? 1 : 0) ||
+          counts[a] - counts[b] ||
+          tieRank[a] - tieRank[b]);
+      // لمراجع واحد: نفضّل حد يقدر ياخد المجموعة كلها من غير ما يعدّي التارجت
+      let group;
+      if (k === 1) {
+        const fits = candidates.find(u => cap - counts[u] >= rows.length);
+        group = fits ? [fits] : candidates.slice(0, 1);
+      } else {
+        group = candidates.slice(0, k);
+      }
+
+      // التقسيم جوه المجموعة بالتساوي بين أفرادها (عشان كل العدد المحدد ياخد فعلاً)
+      const local = {};
+      group.forEach(u => local[u] = 0);
+      let done = 0;
+      for (const row of interleaveCsvRowsByCompanyAndStatus(rows)) {
+        let user = null;
+        for (const u of group) {
+          if (counts[u] >= cap) continue;
+          if (user === null || local[u] < local[user]) user = u;
+        }
+        if (!user) break;
+        assign(row, user);
+        local[user]++;
+        done++;
+      }
+      group.forEach(u => usedToday.add(u));
+      leftover += rows.length - done + skipped;
+      if (group.length > 0) recordSmartDistHistory(history, ruleKey, currentDate, group);
+      const repeated = group.filter(u => previous.has(u));
+      const dated = picked.filter(x => !isNaN(x.ts));
+      const range = dated.length > 0 ? `من ${formatSendDateTs(dated[0].ts)} لحد ${formatSendDateTs(dated[dated.length - 1].ts)}` : '';
+      smartReport.push({ company: label, total: rows.length, done, group, repeated, skipped, available: allGroupRows.length, range });
+    });
+  _writeCache(SMART_DIST_HISTORY_KEY, history);
+
+  // 2) باقي الشركات: نفس التوزيع المتوازن على كل المختارين (اللي حمله أقل ياخد الأول)
+  for (const row of interleaveCsvRowsByCompanyAndStatus(freeRows)) {
+    const user = pickLeastLoaded(selectedUsers);
+    if (!user) break;
+    assign(row, user);
+  }
+  leftover += freeRows.filter(r => !r.reviewer).length;
+
+  sortParsedCsvDataByReviewer(selectedUsers);
+  renderCsvPreview(parsedCsvData);
+  renderCsvDistSummary(counts, leftover + alreadyAssignedCount);
+
+  if (smartReport.length > 0) {
+    const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
+    const lines = smartReport.map(r => {
+      const warn = r.done < r.total ? ` <span style="color: var(--badge-hold-text);">(${r.total - r.done} طلب متوزعش بسبب التارجت)</span>` : '';
+      const rep = r.repeated.length > 0 ? ` <span style="color: var(--text-muted);">(${r.repeated.map(nameOf).join('، ')} كان واخدها آخر مرة، مفيش بديل كفاية)</span>` : '';
+      const cut = r.skipped > 0 ? ` <span style="color: var(--text-muted);">(اتاخد ${r.total} من ${r.available}، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع)</span>` : '';
+      const rg = r.range ? ` <span style="color: var(--text-muted);">[تاريخ الإرسال ${r.range}]</span>` : '';
+      return `<div>• ${r.company}: ${r.done} طلب ← ${r.group.map(nameOf).join('، ') || '—'}${rg}${cut}${warn}${rep}</div>`;
+    }).join('');
+    document.getElementById('csv-dist-summary').insertAdjacentHTML('afterbegin',
+      `<div style="font-size: 12px; margin-bottom: 12px; padding: 10px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;">
+        <div style="font-weight: 700; margin-bottom: 6px;">⚡ المجموعات المقيدة (بتتبدل كل يوم):</div>${lines}
+      </div>`);
+  }
 }
 
 function renderCsvDistSummary(counts, leftoverCount) {

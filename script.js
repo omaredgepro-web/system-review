@@ -5317,6 +5317,13 @@ function buildReviewerBreakdownHtml(reviewerUsername) {
 // (كان بيحصل قبل كده كل ما يترفع ملف جديد أو تتحذف شركة، فالاختيار اليدوي كان بيضيع).
 let csvDistUserSelection = null;
 
+// تارجت فردي لكل مراجع (للتوزيع الذكي بس): لو فاضي بياخد التارجت العام. بيتصفّر بإعادة تحميل الصفحة عن قصد (كل يوم له ظروفه)
+let csvDistUserTargets = {};
+function onCsvDistUserTargetChange(input, username) {
+  const v = parseInt(input.value, 10);
+  if (v > 0) csvDistUserTargets[username] = v; else delete csvDistUserTargets[username];
+}
+
 function populateCsvDistUsersList() {
   renderSmartDistRules();
   const container = document.getElementById('csv-dist-users-list');
@@ -5334,6 +5341,7 @@ function populateCsvDistUsersList() {
       <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; background: var(--bg-dark); border: 1px solid var(--card-border); padding: 6px 10px; border-radius: 6px; cursor: pointer;">
         <input type="checkbox" class="csv-dist-user-checkbox" value="${p.username}" ${isChecked} onchange="onCsvDistUserToggle(this)">
         ${p.name}${roleLabel}
+        <input type="number" min="1" value="${csvDistUserTargets[p.username] || ''}" placeholder="تارجت" title="تارجت خاص بالشخص ده في التوزيع الذكي (فاضي = التارجت العام)" onclick="event.stopPropagation()" onchange="onCsvDistUserTargetChange(this, '${p.username}')" style="width: 62px; padding: 3px 6px; font-size: 12px; background: var(--card-bg); color: inherit; border: 1px solid var(--card-border); border-radius: 4px;">
       </label>
     `;
   });
@@ -5485,6 +5493,8 @@ function renderSmartDistRules() {
         <input type="text" class="filter-select" value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة أو جزء منه" onchange="updateSmartDistRule(${i}, 'keywords', this.value)" style="flex: 1; min-width: 180px; padding: 6px 10px; font-size: 13px;">
         <label style="font-size: 12px; color: var(--text-muted);">عدد المراجعين:</label>
         <input type="number" class="filter-select" min="1" value="${r.reviewers || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)" style="width: 70px; padding: 6px 8px; font-size: 13px;">
+        <label style="font-size: 12px; color: var(--text-muted);" title="أقصى عدد ياخده كل مراجع من الشركة دي، من غير ما التارجت العام يوقفه">الحد لكل مراجع:</label>
+        <input type="number" class="filter-select" min="1" value="${r.perPerson || ''}" placeholder="التارجت" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)" style="width: 80px; padding: 6px 8px; font-size: 13px;">
         <label style="font-size: 12px; color: var(--text-muted);">عدد الطلبات المطلوب توزيعها:</label>
         <input type="number" class="filter-select" min="1" value="${r.max || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'max', this.value)" style="width: 80px; padding: 6px 8px; font-size: 13px;">
         <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 4px 10px; font-size: 12px;">🗑️</button>
@@ -5497,13 +5507,13 @@ function updateSmartDistRule(index, field, value) {
   const rules = getSmartDistRules();
   if (!rules[index]) return;
   // عدد المراجعين أو الحد الأقصى للطلبات: لو اتساب فاضي يبقى "الكل" (من غير قيد)
-  rules[index][field] = (field === 'reviewers' || field === 'max') ? (Math.max(0, parseInt(value, 10) || 0) || '') : value;
+  rules[index][field] = (field === 'reviewers' || field === 'max' || field === 'perPerson') ? (Math.max(0, parseInt(value, 10) || 0) || '') : value;
   saveSmartDistRules(rules);
 }
 
 function addSmartDistRule() {
   const rules = getSmartDistRules();
-  rules.push({ keywords: '', reviewers: '', max: '' });
+  rules.push({ keywords: '', reviewers: '', max: '', perPerson: '' });
   saveSmartDistRules(rules);
   renderSmartDistRules();
 }
@@ -5630,7 +5640,8 @@ function renderSmartDistMatches() {
         const lim = parseInt(r.reviewers, 10) || 0;
         const max = parseInt(r.max, 10) || 0;
         const who = lim ? `${lim} ${lim === 1 ? 'مراجع' : 'مراجعين'}` : 'كل المراجعين';
-        const howMany = max ? `هيتوزع ${Math.min(max, g.n)} من ${g.n}` : `${g.n} طلب`;
+        const pp = parseInt(r.perPerson, 10) || 0;
+        const howMany = (max ? `هيتوزع ${Math.min(max, g.n)} من ${g.n}` : `${g.n} طلب`) + (pp ? ` (لحد ${pp} للمراجع)` : '');
         return `<div>• ${r.keywords}: ${howMany} من ${g.companies.size} ${g.companies.size === 1 ? 'شركة' : 'شركات'} ← ${who}</div>`;
       }).join(''));
 }
@@ -5668,7 +5679,9 @@ function runSmartCsvDistribution() {
   if (selectedUsers.length === 0) { alert('برجاء اختيار مراجع واحد على الأقل للتوزيع.'); return; }
 
   const targetPerPerson = parseInt(document.getElementById('csv-dist-target-input').value, 10) || 0;
-  const cap = targetPerPerson > 0 ? targetPerPerson : Infinity;
+  const globalCap = targetPerPerson > 0 ? targetPerPerson : Infinity;
+  // التارجت الفعلي لكل شخص: الفردي (لو اتكتب) وإلا العام
+  const capOf = u => (csvDistUserTargets[u] > 0 ? csvDistUserTargets[u] : globalCap);
   const rules = getSmartDistRules();
   const currentDate = document.getElementById('csv-upload-date-input').value;
   const history = getSmartDistHistory();
@@ -5688,7 +5701,7 @@ function runSmartCsvDistribution() {
     let best = null;
     for (let i = 0; i < candidates.length; i++) {
       const u = candidates[(rotation + i) % candidates.length];
-      if (counts[u] >= cap) continue;
+      if (counts[u] >= capOf(u)) continue;
       if (best === null || counts[u] < counts[best]) best = u;
     }
     return best;
@@ -5713,6 +5726,7 @@ function runSmartCsvDistribution() {
         ruleKey: getSmartDistRuleKey(rules[idx]),
         limit: parseInt(rules[idx].reviewers, 10) || selectedUsers.length, // فاضي = كل المراجعين
         max: parseInt(rules[idx].max, 10) || 0, // فاضي = كل الطلبات
+        perPerson: parseInt(rules[idx].perPerson, 10) || 0, // فاضي = بيلتزم بتارجت الشخص
         rows: []
       };
     }
@@ -5728,7 +5742,7 @@ function runSmartCsvDistribution() {
   let leftover = 0;
   Object.values(constrained)
     .sort((a, b) => a.limit - b.limit || b.rows.length - a.rows.length)
-    .forEach(({ label, ruleKey, limit, max, rows: allGroupRows }) => {
+    .forEach(({ label, ruleKey, limit, max, perPerson, rows: allGroupRows }) => {
       // ترتيب الطلبات بتاريخ إرسال الشركة: الأقدم الأول (اللي مفيش له تاريخ في الآخر)، وبعدين ناخد العدد المطلوب بس
       const sorted = allGroupRows
         .map((row, i) => ({ row, i, ts: sendTs(row) }))
@@ -5741,7 +5755,7 @@ function runSmartCsvDistribution() {
       // الأولوية: اللي مخدش مجموعة مقيدة تانية النهارده (عشان التوازن)، بعدين اللي مخدش المجموعة دي آخر يوم،
       // بعدين الأقل حِملًا، والتعادل بترتيب عشوائي
       let candidates = selectedUsers
-        .filter(u => counts[u] < cap)
+        .filter(u => perPerson > 0 || counts[u] < capOf(u))
         .sort((a, b) =>
           (usedToday.has(a) ? 1 : 0) - (usedToday.has(b) ? 1 : 0) ||
           (previous.has(a) ? 1 : 0) - (previous.has(b) ? 1 : 0) ||
@@ -5750,7 +5764,7 @@ function runSmartCsvDistribution() {
       // لمراجع واحد: نفضّل حد يقدر ياخد المجموعة كلها من غير ما يعدّي التارجت
       let group;
       if (k === 1) {
-        const fits = candidates.find(u => cap - counts[u] >= rows.length);
+        const fits = candidates.find(u => (perPerson > 0 ? perPerson : capOf(u) - counts[u]) >= rows.length);
         group = fits ? [fits] : candidates.slice(0, 1);
       } else {
         group = candidates.slice(0, k);
@@ -5760,10 +5774,11 @@ function runSmartCsvDistribution() {
       const local = {};
       group.forEach(u => local[u] = 0);
       let done = 0;
-      for (const row of interleaveCsvRowsByCompanyAndStatus(rows)) {
+      for (const row of rows) { // rows مترتبة بالفعل بتاريخ الإرسال، الأقدم الأول
         let user = null;
         for (const u of group) {
-          if (counts[u] >= cap) continue;
+          // لو القاعدة ليها حد لكل مراجع، بيتحكم هو (مش التارجت). غير كده التارجت هو اللي بيوقف
+          if (perPerson > 0 ? local[u] >= perPerson : counts[u] >= capOf(u)) continue;
           if (user === null || local[u] < local[user]) user = u;
         }
         if (!user) break;
@@ -5782,24 +5797,34 @@ function runSmartCsvDistribution() {
   _writeCache(SMART_DIST_HISTORY_KEY, history);
 
   // 2) باقي الشركات: نفس التوزيع المتوازن على كل المختارين (اللي حمله أقل ياخد الأول)
-  for (const row of interleaveCsvRowsByCompanyAndStatus(freeRows)) {
+  // ترتيب بتاريخ إرسال الشركة: الأقدم الأول في كل الشركات (اللي مفيش له تاريخ في الآخر)، فلو التارجت وقف التوزيع
+  // اللي بيفضل من غير مراجع هو الأحدث
+  const freeSorted = freeRows
+    .map((row, i) => ({ row, i, ts: sendTs(row) }))
+    .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+  for (const { row } of freeSorted) {
     const user = pickLeastLoaded(selectedUsers);
     if (!user) break;
     assign(row, user);
   }
-  leftover += freeRows.filter(r => !r.reviewer).length;
+  const freeLeft = freeRows.filter(r => !r.reviewer).length;
+  leftover += freeLeft;
 
   sortParsedCsvDataByReviewer(selectedUsers);
   renderCsvPreview(parsedCsvData);
   renderCsvDistSummary(counts, leftover + alreadyAssignedCount);
 
+  if (freeLeft > 0) {
+    smartReport.push({ company: 'باقي الشركات', total: freeRows.length - freeLeft, done: freeRows.length - freeLeft, group: [], repeated: [], skipped: freeLeft, available: freeRows.length, range: '', freeNote: true });
+  }
   if (smartReport.length > 0) {
     const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
     const lines = smartReport.map(r => {
-      const warn = r.done < r.total ? ` <span style="color: var(--badge-hold-text);">(${r.total - r.done} طلب متوزعش بسبب التارجت)</span>` : '';
+      const warn = r.done < r.total ? ` <span style="color: var(--badge-hold-text);">(${r.total - r.done} طلب متوزعش بسبب التارجت، زوّد التارجت أو "الحد لكل مراجع" أو عدد المراجعين)</span>` : '';
       const rep = r.repeated.length > 0 ? ` <span style="color: var(--text-muted);">(${r.repeated.map(nameOf).join('، ')} كان واخدها آخر مرة، مفيش بديل كفاية)</span>` : '';
       const cut = r.skipped > 0 ? ` <span style="color: var(--text-muted);">(اتاخد ${r.total} من ${r.available}، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع)</span>` : '';
       const rg = r.range ? ` <span style="color: var(--text-muted);">[تاريخ الإرسال ${r.range}]</span>` : '';
+      if (r.freeNote) return `<div>• ${r.company}: اتوزع ${r.done} من ${r.available} (الأقدم الأول حسب تاريخ الإرسال)، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع بسبب التارجت</div>`;
       return `<div>• ${r.company}: ${r.done} طلب ← ${r.group.map(nameOf).join('، ') || '—'}${rg}${cut}${warn}${rep}</div>`;
     }).join('');
     document.getElementById('csv-dist-summary').insertAdjacentHTML('afterbegin',

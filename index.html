@@ -455,11 +455,11 @@
             <details id="smart-dist-panel" style="margin-bottom: 16px; padding: 10px 12px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;">
               <summary style="cursor: pointer; font-size: 13px; font-weight: 700;">⚡ إعدادات التوزيع الذكي</summary>
 
-              <div id="smart-dist-types" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"></div>
+              
 
-              <div style="font-size: 12px; font-weight: 700; margin: 14px 0 6px;">قواعد شركات محددة</div>
-              <div style="display: grid; grid-template-columns: minmax(140px, 1fr) 80px 80px 80px 34px; gap: 6px; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">
-                <span>اسم الشركة (أو جزء منه)</span><span>مراجعين</span><span>لكل مراجع</span><span>عدد الطلبات</span><span></span>
+              <div style="font-size: 12px; font-weight: 700; margin: 12px 0 6px;">القواعد ومراجعين كل نوع</div>
+              <div style="display: grid; grid-template-columns: minmax(130px, 1fr) 150px 64px 74px 74px 34px; gap: 6px; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">
+                <span>اسم الشركة (أو جزء منه)</span><span>المراجعين</span><span>عددهم</span><span>لكل مراجع</span><span>عدد الطلبات</span><span></span>
               </div>
               <div id="smart-dist-rules-list" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;"></div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -474,7 +474,7 @@
                 <ul style="margin: 6px 0 0; padding-inline-start: 18px; line-height: 1.8;">
                   <li>القواعد: كل قاعدة بتجمع الشركات اللي اسمها فيه الكلمة (ممكن أكتر من كلمة بينهم فاصلة) وتوزعها على عدد المراجعين المحدد بس. فاضي = الكل.</li>
                   <li>لكل مراجع: أقصى عدد ياخده كل مراجع من القاعدة دي، حتى لو عدّى التارجت العام. عدد الطلبات: بياخد الأقدم حسب تاريخ إرسال الشركة والباقي مش بيتوزع.</li>
-                  <li>باقي الشركات / المراكز / المديريات: مراجعين كل نوع. فاضي = كل المراجعين المختارين. النوع بيتحدد من الاسم ("مديرية" أو "مركز" وإلا شركة).</li>
+                  <li>المراجعين: تختار مراجعين محددين للقاعدة (أو تسيبها "تلقائي" ويختار بالعدد). صفوف "باقي الشركات / المراكز / المديريات" تحت القواعد: مراجعين كل نوع. فاضي = كل المراجعين المختارين. النوع بيتحدد من الاسم ("مديرية" أو "مركز" وإلا شركة).</li>
                   <li>الأقدم تاريخ إرسال بياخد الأولوية في كل الشركات، والمراجعين بيتبدلوا كل يوم توزيع. التارجت الفردي بيتكتب جنب اسم كل مراجع.</li>
                 </ul>
               </details>

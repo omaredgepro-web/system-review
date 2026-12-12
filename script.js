@@ -5496,40 +5496,17 @@ function getSmartDistTypePool(type, selectedUsers) {
   return pool.length > 0 ? pool : selectedUsers;
 }
 
-function smartDistTypeSummaryText(key) {
-  const t = CSV_ENTITY_TYPES.find(x => x.key === key);
-  const n = (csvDistTypeUsers[key] || []).length;
-  return `باقي ${t.label}: ${n === 0 ? 'الكل' : n + ' مراجع'} ▾`;
-}
-
 function toggleSmartDistTypeUser(type, username, checked) {
   const list = new Set(csvDistTypeUsers[type] || []);
   if (checked) list.add(username); else list.delete(username);
   csvDistTypeUsers[type] = Array.from(list);
   const sum = document.getElementById('smart-type-sum-' + type);
-  if (sum) sum.textContent = smartDistTypeSummaryText(type);
+  if (sum) sum.textContent = smartDistTypeUsersLabel(csvDistTypeUsers[type].filter(u => getSmartDistSelectedUsers().includes(u)).length);
   renderSmartDistMatches();
 }
 
-function renderSmartDistTypes() {
-  const container = document.getElementById('smart-dist-types');
-  if (!container) return;
-  const selected = Array.from(document.querySelectorAll('.csv-dist-user-checkbox:checked')).map(cb => cb.value);
-  const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
-  CSV_ENTITY_TYPES.forEach(t => { csvDistTypeUsers[t.key] = (csvDistTypeUsers[t.key] || []).filter(u => selected.includes(u)); });
-  // أي قايمة منسدلة مفتوحة نفضل فاتحينها بعد إعادة الرسم
-  container.innerHTML = CSV_ENTITY_TYPES.map(t => `
-    <details class="smart-type-dd" style="position: relative;">
-      <summary id="smart-type-sum-${t.key}" style="cursor: pointer; list-style: none; font-size: 12px; padding: 5px 10px; background: var(--bg-dark); border: 1px solid var(--card-border); border-radius: 6px; white-space: nowrap;">${smartDistTypeSummaryText(t.key)}</summary>
-      <div style="position: absolute; z-index: 20; inset-inline-start: 0; top: 100%; margin-top: 4px; min-width: 200px; max-height: 240px; overflow-y: auto; padding: 8px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35);">
-        ${selected.length === 0 ? '<span style="font-size: 12px; color: var(--text-muted);">اختار مراجعين الأول</span>' : selected.map(u => `
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 2px; cursor: pointer;">
-            <input type="checkbox" ${csvDistTypeUsers[t.key].includes(u) ? 'checked' : ''} onchange="toggleSmartDistTypeUser('${t.key}', '${u}', this.checked)">${nameOf(u)}
-          </label>`).join('')}
-      </div>
-    </details>`).join('');
-  renderSmartDistMatches();
-}
+// الاختيارات بقت جوه جدول القواعد نفسه، فإعادة رسمه بتحدّث كل حاجة
+function renderSmartDistTypes() { renderSmartDistRules(); }
 
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('click', e => {
@@ -5547,22 +5524,70 @@ function saveSmartDistRules(rules) {
   renderSmartDistMatches();
 }
 
+const SMART_DIST_GRID = 'minmax(130px, 1fr) 150px 64px 74px 74px 34px';
+
+function getSmartDistSelectedUsers() {
+  return Array.from(document.querySelectorAll('.csv-dist-user-checkbox:checked')).map(cb => cb.value);
+}
+
+// قايمة منسدلة لاختيار مراجعين (checkboxes جوه details)
+function smartDistUserDropdown(sumId, label, chosen, selected, onchangeJs) {
+  const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
+  const n = chosen.filter(u => selected.includes(u)).length;
+  return `
+    <details class="smart-type-dd" style="position: relative;">
+      <summary id="${sumId}" style="cursor: pointer; list-style: none; font-size: 12px; padding: 6px 8px; background: var(--bg-dark); border: 1px solid var(--card-border); border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${label(n)}</summary>
+      <div style="position: absolute; z-index: 20; inset-inline-start: 0; top: 100%; margin-top: 4px; min-width: 190px; max-height: 240px; overflow-y: auto; padding: 8px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35);">
+        ${selected.length === 0 ? '<span style="font-size: 12px; color: var(--text-muted);">اختار مراجعين الأول</span>' : selected.map(u => `
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 2px; cursor: pointer;">
+            <input type="checkbox" ${chosen.includes(u) ? 'checked' : ''} onchange="${onchangeJs(u)}">${nameOf(u)}
+          </label>`).join('')}
+      </div>
+    </details>`;
+}
+
+const smartDistRuleUsersLabel = n => (n === 0 ? 'تلقائي ▾' : n + ' مراجع ▾');
+const smartDistTypeUsersLabel = n => (n === 0 ? 'كل المراجعين ▾' : n + ' مراجع ▾');
+
 function renderSmartDistRules() {
   const container = document.getElementById('smart-dist-rules-list');
   if (!container) return;
   const rules = getSmartDistRules();
+  const selected = getSmartDistSelectedUsers();
+  CSV_ENTITY_TYPES.forEach(t => { csvDistTypeUsers[t.key] = (csvDistTypeUsers[t.key] || []).filter(u => selected.includes(u)); });
   const inp = 'class="filter-select" style="padding: 5px 8px; font-size: 13px; width: 100%; box-sizing: border-box;"';
-  container.innerHTML = rules.length === 0
-    ? `<p style="font-size: 12px; color: var(--text-muted);">مفيش قواعد، كل الشركات هتتوزع عادي.</p>`
-    : rules.map((r, i) => `
-      <div style="display: grid; grid-template-columns: minmax(140px, 1fr) 80px 80px 80px 34px; gap: 6px; align-items: center;">
-        <input type="text" ${inp} value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة" onchange="updateSmartDistRule(${i}, 'keywords', this.value)">
-        <input type="number" min="1" ${inp} value="${r.reviewers || ''}" placeholder="الكل" title="عدد المراجعين" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)">
-        <input type="number" min="1" ${inp} value="${r.perPerson || ''}" placeholder="التارجت" title="الحد لكل مراجع (يتخطى التارجت العام)" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)">
-        <input type="number" min="1" ${inp} value="${r.max || ''}" placeholder="الكل" title="عدد الطلبات المطلوب توزيعها (الأقدم الأول)" onchange="updateSmartDistRule(${i}, 'max', this.value)">
-        <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 3px 0; font-size: 12px;">🗑️</button>
-      </div>`).join('');
+  const rowStyle = `display: grid; grid-template-columns: ${SMART_DIST_GRID}; gap: 6px; align-items: center;`;
+
+  const ruleRows = rules.map((r, i) => `
+    <div style="${rowStyle}">
+      <input type="text" ${inp} value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة" onchange="updateSmartDistRule(${i}, 'keywords', this.value)">
+      ${smartDistUserDropdown('smart-rule-sum-' + i, smartDistRuleUsersLabel, r.users || [], selected, u => `toggleSmartDistRuleUser(${i}, '${u}', this.checked)`)}
+      <input type="number" min="1" ${inp} value="${r.reviewers || ''}" placeholder="الكل" title="عدد المراجعين (بيتم اختيارهم تلقائي لو مفيش مراجعين محددين)" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)">
+      <input type="number" min="1" ${inp} value="${r.perPerson || ''}" placeholder="التارجت" title="الحد لكل مراجع (يتخطى التارجت العام)" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)">
+      <input type="number" min="1" ${inp} value="${r.max || ''}" placeholder="الكل" title="عدد الطلبات المطلوب توزيعها (الأقدم الأول)" onchange="updateSmartDistRule(${i}, 'max', this.value)">
+      <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 3px 0; font-size: 12px;">🗑️</button>
+    </div>`).join('');
+
+  // صفوف "باقي الشركات / المراكز / المديريات": نفس الجدول، من غير خانات الأعداد
+  const typeRows = CSV_ENTITY_TYPES.map(t => `
+    <div style="${rowStyle}">
+      <div style="font-size: 13px; font-weight: 700; padding: 5px 8px; color: var(--text-muted);">باقي ${t.label}</div>
+      ${smartDistUserDropdown('smart-type-sum-' + t.key, smartDistTypeUsersLabel, csvDistTypeUsers[t.key] || [], selected, u => `toggleSmartDistTypeUser('${t.key}', '${u}', this.checked)`)}
+    </div>`).join('');
+
+  container.innerHTML = ruleRows + `<div style="border-top: 1px dashed var(--card-border); margin: 4px 0;"></div>` + typeRows;
   renderSmartDistMatches();
+}
+
+function toggleSmartDistRuleUser(index, username, checked) {
+  const rules = getSmartDistRules();
+  if (!rules[index]) return;
+  const list = new Set(rules[index].users || []);
+  if (checked) list.add(username); else list.delete(username);
+  rules[index].users = Array.from(list);
+  saveSmartDistRules(rules);
+  const sum = document.getElementById('smart-rule-sum-' + index);
+  if (sum) sum.textContent = smartDistRuleUsersLabel(rules[index].users.filter(u => getSmartDistSelectedUsers().includes(u)).length);
 }
 
 function updateSmartDistRule(index, field, value) {
@@ -5575,7 +5600,7 @@ function updateSmartDistRule(index, field, value) {
 
 function addSmartDistRule() {
   const rules = getSmartDistRules();
-  rules.push({ keywords: '', reviewers: '', max: '', perPerson: '' });
+  rules.push({ keywords: '', users: [], reviewers: '', max: '', perPerson: '' });
   saveSmartDistRules(rules);
   renderSmartDistRules();
 }
@@ -5704,7 +5729,8 @@ function renderSmartDistMatches() {
         const r = rules[i], g = groups[i];
         const lim = parseInt(r.reviewers, 10) || 0;
         const max = parseInt(r.max, 10) || 0;
-        const who = lim ? `${lim} ${lim === 1 ? 'مراجع' : 'مراجعين'}` : 'كل المراجعين';
+        const nSpecific = (r.users || []).length;
+        const who = nSpecific ? `${nSpecific} ${nSpecific === 1 ? 'مراجع محدد' : 'مراجعين محددين'}` : (lim ? `${lim} ${lim === 1 ? 'مراجع' : 'مراجعين'}` : 'كل المراجعين');
         const pp = parseInt(r.perPerson, 10) || 0;
         const howMany = (max ? `هيتوزع ${Math.min(max, g.n)} من ${g.n}` : `${g.n} طلب`) + (pp ? ` (لحد ${pp} للمراجع)` : '');
         return `<div>• ${r.keywords}: ${howMany} من ${g.companies.size} ${g.companies.size === 1 ? 'شركة' : 'شركات'} ← ${who}</div>`;
@@ -5789,6 +5815,7 @@ function runSmartCsvDistribution() {
       constrained[idx] = {
         label: rules[idx].keywords,
         ruleKey: getSmartDistRuleKey(rules[idx]),
+        users: (rules[idx].users || []).filter(u => selectedUsers.includes(u)), // مراجعين محددين للقاعدة (فاضي = تلقائي)
         limit: parseInt(rules[idx].reviewers, 10) || selectedUsers.length, // فاضي = كل المراجعين
         max: parseInt(rules[idx].max, 10) || 0, // فاضي = كل الطلبات
         perPerson: parseInt(rules[idx].perPerson, 10) || 0, // فاضي = بيلتزم بتارجت الشخص
@@ -5807,7 +5834,7 @@ function runSmartCsvDistribution() {
   let leftover = 0;
   Object.values(constrained)
     .sort((a, b) => a.limit - b.limit || b.rows.length - a.rows.length)
-    .forEach(({ label, ruleKey, limit, max, perPerson, rows: allGroupRows }) => {
+    .forEach(({ label, ruleKey, limit, max, perPerson, users: ruleUsers, rows: allGroupRows }) => {
       // ترتيب الطلبات بتاريخ إرسال الشركة: الأقدم الأول (اللي مفيش له تاريخ في الآخر)، وبعدين ناخد العدد المطلوب بس
       const sorted = allGroupRows
         .map((row, i) => ({ row, i, ts: sendTs(row) }))
@@ -5817,8 +5844,9 @@ function runSmartCsvDistribution() {
       const skipped = allGroupRows.length - rows.length; // اللي برة العدد المطلوب، بيفضل من غير مراجع
       // نوع المجموعة (شركة/مركز/مديرية) بيحدد المراجعين المسموحين ليها
       const groupType = classifyCsvEntityType(getCsvRowCompany(rows[0] || allGroupRows[0]));
-      const typePool = getSmartDistTypePool(groupType, selectedUsers);
-      const k = Math.min(limit, typePool.length);
+      // لو القاعدة ليها مراجعين محددين بيتاخدوا هما كلهم، وإلا بنختار تلقائي من مراجعين النوع
+      const typePool = ruleUsers.length > 0 ? ruleUsers : getSmartDistTypePool(groupType, selectedUsers);
+      const k = ruleUsers.length > 0 ? ruleUsers.length : Math.min(limit, typePool.length);
       const previous = new Set(getSmartDistPreviousUsers(history, ruleKey, currentDate));
       // الأولوية: اللي مخدش مجموعة مقيدة تانية النهارده (عشان التوازن)، بعدين اللي مخدش المجموعة دي آخر يوم،
       // بعدين الأقل حِملًا، والتعادل بترتيب عشوائي

@@ -5482,8 +5482,6 @@ const CSV_ENTITY_TYPES = [
   { key: 'center', label: 'المراكز' },
   { key: 'directorate', label: 'المديريات' },
 ];
-let csvDistTypeUsers = { company: [], center: [], directorate: [] };
-
 function classifyCsvEntityType(name) {
   const n = normalizeArabicForMatch(name);
   if (n.includes('مديري')) return 'directorate';
@@ -5491,18 +5489,28 @@ function classifyCsvEntityType(name) {
   return 'company';
 }
 
-function getSmartDistTypePool(type, selectedUsers) {
-  const pool = (csvDistTypeUsers[type] || []).filter(u => selectedUsers.includes(u));
-  return pool.length > 0 ? pool : selectedUsers;
+function smartDistRestLabel(type) {
+  return 'باقي ' + CSV_ENTITY_TYPES.find(t => t.key === type).label;
 }
 
-function toggleSmartDistTypeUser(type, username, checked) {
-  const list = new Set(csvDistTypeUsers[type] || []);
-  if (checked) list.add(username); else list.delete(username);
-  csvDistTypeUsers[type] = Array.from(list);
-  const sum = document.getElementById('smart-type-sum-' + type);
-  if (sum) sum.textContent = smartDistTypeUsersLabel(csvDistTypeUsers[type].filter(u => getSmartDistSelectedUsers().includes(u)).length);
-  renderSmartDistMatches();
+// اسم القاعدة للعرض (باقي الشركات/المراكز/المديريات أو الاسم/الكلمة)
+function smartDistRuleLabel(rule) {
+  return rule.restType ? smartDistRestLabel(rule.restType) : rule.keywords;
+}
+
+// المراجعين المخصصين لنوع "باقي ..." معين (من القاعدة نفسها)
+function getSmartDistDedicatedUsers(rules, selectedUsers) {
+  const ded = { company: [], center: [], directorate: [] };
+  rules.forEach(r => { if (r.restType) ded[r.restType] = (r.users || []).filter(u => selectedUsers.includes(u)); });
+  return ded;
+}
+
+// المراجعين التلقائيين لنوع: كل المختارين ماعدا المخصصين لنوع تاني من قواعد "باقي ..."
+function getSmartDistAutoPool(type, ded, selectedUsers) {
+  const others = new Set();
+  Object.keys(ded).forEach(t => { if (t !== type) ded[t].forEach(u => others.add(u)); });
+  const pool = selectedUsers.filter(u => !others.has(u));
+  return pool.length > 0 ? pool : selectedUsers;
 }
 
 // الاختيارات بقت جوه جدول القواعد نفسه، فإعادة رسمه بتحدّث كل حاجة
@@ -5547,20 +5555,89 @@ function smartDistUserDropdown(sumId, label, chosen, selected, onchangeJs) {
 }
 
 const smartDistRuleUsersLabel = n => (n === 0 ? 'تلقائي ▾' : n + ' مراجع ▾');
-const smartDistTypeUsersLabel = n => (n === 0 ? 'كل المراجعين ▾' : n + ' مراجع ▾');
+
+// الشركات الموجودة في الشيت الحالي (بالعدد والنوع)، الأكتر طلبات الأول
+function getSmartDistSheetCompanies() {
+  const counts = {};
+  (parsedCsvData || []).forEach(row => {
+    const c = getCsvRowCompany(row);
+    if (c) counts[c] = (counts[c] || 0) + 1;
+  });
+  return Object.keys(counts)
+    .map(name => ({ name, count: counts[name], type: classifyCsvEntityType(name) }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ar'));
+}
+
+const SMART_DIST_PICK_GROUPS = {
+  '__all_directorates__': { keywords: 'مديرية', label: 'كل المديريات', type: 'directorate' },
+  '__all_centers__': { keywords: 'مركز', label: 'كل المراكز', type: 'center' },
+};
+
+// قايمة اختيار اسم الشركة من الشيت
+function smartDistCompanySelect(index, rule, sheet) {
+  const esc = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const kw = String(rule.keywords || '').trim();
+  const allRules = getSmartDistRules();
+  const restCounts = { company: 0, center: 0, directorate: 0 };
+  sheet.forEach(c => { if (!allRules.some(r => !r.restType && getSmartDistRuleIndex(c.name, [r]) === 0)) restCounts[c.type] += c.count; });
+  const groupKey = Object.keys(SMART_DIST_PICK_GROUPS).find(k => !rule.exact && kw === SMART_DIST_PICK_GROUPS[k].keywords);
+  const inSheet = sheet.some(c => c.name === kw);
+  let opts = '';
+  if (!kw && !rule.restType) opts += `<option value="" selected>${sheet.length ? 'اختار من الشيت...' : 'ارفع الملف الأول...'}</option>`;
+  else if (!inSheet && !groupKey) opts += `<option value="__current__" selected>✏️ ${esc(kw)}</option>`;
+  opts += `<option value="__manual__">✏️ كتابة يدوي...</option>`;
+  const typeCounts = { directorate: 0, center: 0, company: 0 };
+  sheet.forEach(c => { typeCounts[c.type] += c.count; });
+  if (sheet.length) {
+    opts += `<optgroup label="الباقي (اللي مفيش له قاعدة)">` + CSV_ENTITY_TYPES.map(t =>
+      `<option value="__rest_${t.key}__" ${rule.restType === t.key ? 'selected' : ''}>🧩 ${smartDistRestLabel(t.key)} (${restCounts[t.key]})</option>`).join('') + `</optgroup>`;
+    opts += `<optgroup label="مجموعات">` + Object.entries(SMART_DIST_PICK_GROUPS).map(([k, g]) =>
+      `<option value="${k}" ${groupKey === k ? 'selected' : ''}>📂 ${g.label} (${typeCounts[g.type]})</option>`).join('') + `</optgroup>`;
+    CSV_ENTITY_TYPES.forEach(t => {
+      const list = sheet.filter(c => c.type === t.key);
+      if (list.length === 0) return;
+      opts += `<optgroup label="${t.label}">` + list.map(c =>
+        `<option value="${esc(c.name)}" ${inSheet && kw === c.name ? 'selected' : ''}>${esc(c.name)} (${c.count})</option>`).join('') + `</optgroup>`;
+    });
+  }
+  return `<select class="filter-select" style="padding: 5px 8px; font-size: 13px; width: 100%; box-sizing: border-box;" onchange="pickSmartDistRuleCompany(${index}, this.value)">${opts}</select>`;
+}
+
+function pickSmartDistRuleCompany(index, value) {
+  const rules = getSmartDistRules();
+  const rule = rules[index];
+  if (!rule || value === '__current__' || value === '') return;
+  const restMatch = String(value).match(/^__rest_(company|center|directorate)__$/);
+  if (restMatch) {
+    rule.restType = restMatch[1]; rule.keywords = ''; rule.exact = false;
+    saveSmartDistRules(rules); renderSmartDistRules(); return;
+  }
+  rule.restType = '';
+  if (value === '__manual__') {
+    const typed = prompt('اكتب اسم الشركة أو جزء منه (ممكن أكتر من كلمة بينهم فاصلة):', rule.exact ? '' : (rule.keywords || ''));
+    if (typed === null) { renderSmartDistRules(); return; }
+    rule.keywords = typed.trim(); rule.exact = false;
+  } else if (SMART_DIST_PICK_GROUPS[value]) {
+    rule.keywords = SMART_DIST_PICK_GROUPS[value].keywords; rule.exact = false;
+  } else {
+    rule.keywords = value; rule.exact = true; // اسم كامل من الشيت: تطابق تام
+  }
+  saveSmartDistRules(rules);
+  renderSmartDistRules();
+}
 
 function renderSmartDistRules() {
   const container = document.getElementById('smart-dist-rules-list');
   if (!container) return;
   const rules = getSmartDistRules();
   const selected = getSmartDistSelectedUsers();
-  CSV_ENTITY_TYPES.forEach(t => { csvDistTypeUsers[t.key] = (csvDistTypeUsers[t.key] || []).filter(u => selected.includes(u)); });
   const inp = 'class="filter-select" style="padding: 5px 8px; font-size: 13px; width: 100%; box-sizing: border-box;"';
+  const sheet = getSmartDistSheetCompanies();
   const rowStyle = `display: grid; grid-template-columns: ${SMART_DIST_GRID}; gap: 6px; align-items: center;`;
 
   const ruleRows = rules.map((r, i) => `
     <div style="${rowStyle}">
-      <input type="text" ${inp} value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة" onchange="updateSmartDistRule(${i}, 'keywords', this.value)">
+      ${smartDistCompanySelect(i, r, sheet)}
       ${smartDistUserDropdown('smart-rule-sum-' + i, smartDistRuleUsersLabel, r.users || [], selected, u => `toggleSmartDistRuleUser(${i}, '${u}', this.checked)`)}
       <input type="number" min="1" ${inp} value="${r.reviewers || ''}" placeholder="الكل" title="عدد المراجعين (بيتم اختيارهم تلقائي لو مفيش مراجعين محددين)" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)">
       <input type="number" min="1" ${inp} value="${r.perPerson || ''}" placeholder="التارجت" title="الحد لكل مراجع (يتخطى التارجت العام)" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)">
@@ -5568,14 +5645,7 @@ function renderSmartDistRules() {
       <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 3px 0; font-size: 12px;">🗑️</button>
     </div>`).join('');
 
-  // صفوف "باقي الشركات / المراكز / المديريات": نفس الجدول، من غير خانات الأعداد
-  const typeRows = CSV_ENTITY_TYPES.map(t => `
-    <div style="${rowStyle}">
-      <div style="font-size: 13px; font-weight: 700; padding: 5px 8px; color: var(--text-muted);">باقي ${t.label}</div>
-      ${smartDistUserDropdown('smart-type-sum-' + t.key, smartDistTypeUsersLabel, csvDistTypeUsers[t.key] || [], selected, u => `toggleSmartDistTypeUser('${t.key}', '${u}', this.checked)`)}
-    </div>`).join('');
-
-  container.innerHTML = ruleRows + `<div style="border-top: 1px dashed var(--card-border); margin: 4px 0;"></div>` + typeRows;
+  container.innerHTML = ruleRows;
   renderSmartDistMatches();
 }
 
@@ -5598,9 +5668,19 @@ function updateSmartDistRule(index, field, value) {
   saveSmartDistRules(rules);
 }
 
+// بيضيف قواعد "باقي الشركات/المراكز/المديريات" الناقصة مرة واحدة
+function addSmartDistRestRules() {
+  const rules = getSmartDistRules();
+  CSV_ENTITY_TYPES.forEach(t => {
+    if (!rules.some(r => r.restType === t.key)) rules.push({ keywords: '', restType: t.key, exact: false, users: [], reviewers: '', max: '', perPerson: '' });
+  });
+  saveSmartDistRules(rules);
+  renderSmartDistRules();
+}
+
 function addSmartDistRule() {
   const rules = getSmartDistRules();
-  rules.push({ keywords: '', users: [], reviewers: '', max: '', perPerson: '' });
+  rules.push({ keywords: '', exact: false, users: [], reviewers: '', max: '', perPerson: '' });
   saveSmartDistRules(rules);
   renderSmartDistRules();
 }
@@ -5621,14 +5701,23 @@ function resetSmartDistRules() {
 function getSmartDistRuleIndex(company, rules) {
   const normCompany = normalizeArabicForMatch(company);
   for (let i = 0; i < rules.length; i++) {
+    if (rules[i].restType) continue; // قواعد "باقي ..." ليها أقل أولوية، بتتجرب بعد باقي القواعد
+    if (rules[i].exact) { // اسم مختار من قايمة الشيت: تطابق تام
+      const exactName = normalizeArabicForMatch(rules[i].keywords);
+      if (exactName && normCompany === exactName) return i;
+      continue;
+    }
     const keywords = String(rules[i].keywords || '').split(/[,،]/).map(normalizeArabicForMatch).filter(Boolean);
     if (keywords.some(k => normCompany.includes(k))) return i;
   }
-  return -1;
+  const type = classifyCsvEntityType(company);
+  return rules.findIndex(r => r.restType === type);
 }
 
 // مفتاح ثابت لكل قاعدة (عشان نفتكر مين خدها في الأيام اللي فاتت حتى لو ترتيب القواعد اتغير)
 function getSmartDistRuleKey(rule) {
+  if (rule.restType) return 'rest:' + rule.restType;
+  if (rule.exact) return 'exact:' + normalizeArabicForMatch(rule.keywords);
   return String(rule.keywords || '').split(/[,،]/).map(normalizeArabicForMatch).filter(Boolean).sort().join('|');
 }
 
@@ -5724,7 +5813,7 @@ function renderSmartDistMatches() {
   parsedCsvData.forEach(row => { typeCounts[classifyCsvEntityType(getCsvRowCompany(row))]++; });
   const typeInfo = `<div>🧩 في الملف: ${CSV_ENTITY_TYPES.map(t => `${typeCounts[t.key]} طلب ${t.label}`).join('، ')}</div>`;
   container.innerHTML = sendInfo + typeInfo + (keys.length === 0
-    ? '<div>مفيش شركات في الملف الحالي بتطابق القواعد.</div>'
+    ? '<div>مفيش جهات في الملف الحالي بتطابق القواعد.</div>'
     : keys.map(i => {
         const r = rules[i], g = groups[i];
         const lim = parseInt(r.reviewers, 10) || 0;
@@ -5733,7 +5822,7 @@ function renderSmartDistMatches() {
         const who = nSpecific ? `${nSpecific} ${nSpecific === 1 ? 'مراجع محدد' : 'مراجعين محددين'}` : (lim ? `${lim} ${lim === 1 ? 'مراجع' : 'مراجعين'}` : 'كل المراجعين');
         const pp = parseInt(r.perPerson, 10) || 0;
         const howMany = (max ? `هيتوزع ${Math.min(max, g.n)} من ${g.n}` : `${g.n} طلب`) + (pp ? ` (لحد ${pp} للمراجع)` : '');
-        return `<div>• ${r.keywords}: ${howMany} من ${g.companies.size} ${g.companies.size === 1 ? 'شركة' : 'شركات'} ← ${who}</div>`;
+        return `<div>• ${smartDistRuleLabel(r)}: ${howMany} من ${g.companies.size} ${g.companies.size === 1 ? 'شركة' : 'شركات'} ← ${who}</div>`;
       }).join(''));
 }
 
@@ -5805,6 +5894,7 @@ function runSmartCsvDistribution() {
   };
 
   // تقسيم الطلبات: كل قاعدة = مجموعة واحدة (مثلاً كل المديريات مع بعض مجموعة واحدة) / وباقي الشركات عادي
+  const dedicated = getSmartDistDedicatedUsers(rules, selectedUsers);
   const constrained = {};
   const freeRows = [];
   distributableRows.forEach(row => {
@@ -5813,7 +5903,8 @@ function runSmartCsvDistribution() {
     if (idx < 0) { freeRows.push(row); return; }
     if (!constrained[idx]) {
       constrained[idx] = {
-        label: rules[idx].keywords,
+        label: smartDistRuleLabel(rules[idx]),
+        isRest: !!rules[idx].restType,
         ruleKey: getSmartDistRuleKey(rules[idx]),
         users: (rules[idx].users || []).filter(u => selectedUsers.includes(u)), // مراجعين محددين للقاعدة (فاضي = تلقائي)
         limit: parseInt(rules[idx].reviewers, 10) || selectedUsers.length, // فاضي = كل المراجعين
@@ -5833,8 +5924,8 @@ function runSmartCsvDistribution() {
   const usedToday = new Set(); // اللي خد مجموعة مقيدة النهارده، نحاول منديهوش مجموعة تانية
   let leftover = 0;
   Object.values(constrained)
-    .sort((a, b) => a.limit - b.limit || b.rows.length - a.rows.length)
-    .forEach(({ label, ruleKey, limit, max, perPerson, users: ruleUsers, rows: allGroupRows }) => {
+    .sort((a, b) => (a.isRest - b.isRest) || a.limit - b.limit || b.rows.length - a.rows.length)
+    .forEach(({ label, ruleKey, isRest, limit, max, perPerson, users: ruleUsers, rows: allGroupRows }) => {
       // ترتيب الطلبات بتاريخ إرسال الشركة: الأقدم الأول (اللي مفيش له تاريخ في الآخر)، وبعدين ناخد العدد المطلوب بس
       const sorted = allGroupRows
         .map((row, i) => ({ row, i, ts: sendTs(row) }))
@@ -5845,7 +5936,7 @@ function runSmartCsvDistribution() {
       // نوع المجموعة (شركة/مركز/مديرية) بيحدد المراجعين المسموحين ليها
       const groupType = classifyCsvEntityType(getCsvRowCompany(rows[0] || allGroupRows[0]));
       // لو القاعدة ليها مراجعين محددين بيتاخدوا هما كلهم، وإلا بنختار تلقائي من مراجعين النوع
-      const typePool = ruleUsers.length > 0 ? ruleUsers : getSmartDistTypePool(groupType, selectedUsers);
+      const typePool = ruleUsers.length > 0 ? ruleUsers : getSmartDistAutoPool(groupType, dedicated, selectedUsers);
       const k = ruleUsers.length > 0 ? ruleUsers.length : Math.min(limit, typePool.length);
       const previous = new Set(getSmartDistPreviousUsers(history, ruleKey, currentDate));
       // الأولوية: اللي مخدش مجموعة مقيدة تانية النهارده (عشان التوازن)، بعدين اللي مخدش المجموعة دي آخر يوم،
@@ -5875,7 +5966,9 @@ function runSmartCsvDistribution() {
         for (const u of group) {
           // لو القاعدة ليها حد لكل مراجع، بيتحكم هو (مش التارجت). غير كده التارجت هو اللي بيوقف
           if (perPerson > 0 ? local[u] >= perPerson : counts[u] >= capOf(u)) continue;
-          if (user === null || local[u] < local[user]) user = u;
+          // قواعد "باقي ..." بتوازن على الحمل الكلي، والباقي بتقسم بالتساوي جوه المجموعة
+          const load = isRest ? counts : local;
+          if (user === null || load[u] < load[user]) user = u;
         }
         if (!user) break;
         assign(row, user);
@@ -5899,7 +5992,7 @@ function runSmartCsvDistribution() {
     .map((row, i) => ({ row, i, ts: sendTs(row) }))
     .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
   const typePools = {};
-  CSV_ENTITY_TYPES.forEach(t => typePools[t.key] = getSmartDistTypePool(t.key, selectedUsers));
+  CSV_ENTITY_TYPES.forEach(t => typePools[t.key] = getSmartDistAutoPool(t.key, dedicated, selectedUsers));
   for (const { row } of freeSorted) {
     const user = pickLeastLoaded(typePools[classifyCsvEntityType(getCsvRowCompany(row))]);
     if (!user) continue; // نوع ده خلص مكانه، بنكمل الباقي للأنواع التانية
@@ -5914,7 +6007,7 @@ function runSmartCsvDistribution() {
 
   if (freeLeft > 0) {
     const leftByType = CSV_ENTITY_TYPES.map(t => ({ t, n: freeRows.filter(r => !r.reviewer && classifyCsvEntityType(getCsvRowCompany(r)) === t.key).length })).filter(x => x.n > 0);
-    smartReport.push({ typeNote: leftByType.map(x => `${x.n} ${x.t.label}`).join('، '), company: 'باقي الجهات (غير القواعد)', total: freeRows.length - freeLeft, done: freeRows.length - freeLeft, group: [], repeated: [], skipped: freeLeft, available: freeRows.length, range: '', freeNote: true });
+    smartReport.push({ typeNote: leftByType.map(x => `${x.n} ${x.t.label}`).join('، '), company: 'جهات من غير قاعدة', total: freeRows.length - freeLeft, done: freeRows.length - freeLeft, group: [], repeated: [], skipped: freeLeft, available: freeRows.length, range: '', freeNote: true });
   }
   if (smartReport.length > 0) {
     const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;

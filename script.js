@@ -5345,17 +5345,20 @@ function populateCsvDistUsersList() {
       </label>
     `;
   });
+  renderSmartDistTypes();
 }
 
 function onCsvDistUserToggle(checkbox) {
   if (!csvDistUserSelection) csvDistUserSelection = new Set(getUsernames());
   if (checkbox.checked) csvDistUserSelection.add(checkbox.value);
   else csvDistUserSelection.delete(checkbox.value);
+  renderSmartDistTypes();
 }
 
 function selectAllCsvDistUsers(checked) {
   document.querySelectorAll('.csv-dist-user-checkbox').forEach(cb => { cb.checked = checked; });
   csvDistUserSelection = new Set(checked ? getUsernames() : []);
+  renderSmartDistTypes();
 }
 
 // توزيع متوازن: كل الطلبات بيتم خلطها بالتبادل بين الشركات أولاً (عشان كل مراجع ياخد خليط من كل الشركات)،
@@ -5469,6 +5472,55 @@ function normalizeArabicForMatch(str) {
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
     .replace(/\s+/g, '');
+}
+
+// ===== الفصل بين الشركات والمراكز والمديريات =====
+// كل نوع ليه مراجعينه: النوع بيتوزع على المراجعين المحددين له بس (فاضي = كل المراجعين المختارين).
+// بيتحدد لكل يوم توزيع على حدة (مش بيتحفظ).
+const CSV_ENTITY_TYPES = [
+  { key: 'company', label: 'الشركات' },
+  { key: 'center', label: 'المراكز' },
+  { key: 'directorate', label: 'المديريات' },
+];
+let csvDistTypeUsers = { company: [], center: [], directorate: [] };
+
+function classifyCsvEntityType(name) {
+  const n = normalizeArabicForMatch(name);
+  if (n.includes('مديري')) return 'directorate';
+  if (n.includes('مركز')) return 'center';
+  return 'company';
+}
+
+function getSmartDistTypePool(type, selectedUsers) {
+  const pool = (csvDistTypeUsers[type] || []).filter(u => selectedUsers.includes(u));
+  return pool.length > 0 ? pool : selectedUsers;
+}
+
+function toggleSmartDistTypeUser(type, username, checked) {
+  const list = new Set(csvDistTypeUsers[type] || []);
+  if (checked) list.add(username); else list.delete(username);
+  csvDistTypeUsers[type] = Array.from(list);
+  renderSmartDistMatches();
+}
+
+function renderSmartDistTypes() {
+  const container = document.getElementById('smart-dist-types');
+  if (!container) return;
+  const selected = Array.from(document.querySelectorAll('.csv-dist-user-checkbox:checked')).map(cb => cb.value);
+  const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
+  CSV_ENTITY_TYPES.forEach(t => { csvDistTypeUsers[t.key] = (csvDistTypeUsers[t.key] || []).filter(u => selected.includes(u)); });
+  container.innerHTML = `
+    <div style="font-size: 13px; font-weight: 700; margin-bottom: 4px;">🧩 مراجعين كل نوع (فاضي = كل المراجعين المختارين)</div>
+    <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">النوع بيتحدد من اسم الجهة: فيها "مديرية" = مديرية، فيها "مركز" = مركز، غير كده = شركة. كل نوع (شركات الفيرتكس وباقي الشركات، مراكز المنيا وباقي المراكز، المديريات) بيتوزع على المراجعين المحددين له بس.</div>
+    ${CSV_ENTITY_TYPES.map(t => `
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+        <span style="font-size: 12px; font-weight: 700; min-width: 70px;">${t.label}:</span>
+        ${selected.length === 0 ? '<span style="font-size: 12px; color: var(--text-muted);">اختار مراجعين الأول</span>' : selected.map(u => `
+          <label style="display: flex; align-items: center; gap: 4px; font-size: 12px; background: var(--bg-dark); border: 1px solid var(--card-border); padding: 3px 8px; border-radius: 6px; cursor: pointer;">
+            <input type="checkbox" ${csvDistTypeUsers[t.key].includes(u) ? 'checked' : ''} onchange="toggleSmartDistTypeUser('${t.key}', '${u}', this.checked)">${nameOf(u)}
+          </label>`).join('')}
+      </div>`).join('')}`;
+  renderSmartDistMatches();
 }
 
 function getSmartDistRules() {
@@ -5633,7 +5685,10 @@ function renderSmartDistMatches() {
     groups[idx].companies.add(c);
   });
   const keys = Object.keys(groups);
-  container.innerHTML = sendInfo + (keys.length === 0
+  const typeCounts = { company: 0, center: 0, directorate: 0 };
+  parsedCsvData.forEach(row => { typeCounts[classifyCsvEntityType(getCsvRowCompany(row))]++; });
+  const typeInfo = `<div>🧩 في الملف: ${CSV_ENTITY_TYPES.map(t => `${typeCounts[t.key]} طلب ${t.label}`).join('، ')}</div>`;
+  container.innerHTML = sendInfo + typeInfo + (keys.length === 0
     ? '<div>مفيش شركات في الملف الحالي بتطابق القواعد.</div>'
     : keys.map(i => {
         const r = rules[i], g = groups[i];
@@ -5750,11 +5805,14 @@ function runSmartCsvDistribution() {
       const picked = max > 0 ? sorted.slice(0, max) : sorted;
       const rows = picked.map(x => x.row);
       const skipped = allGroupRows.length - rows.length; // اللي برة العدد المطلوب، بيفضل من غير مراجع
-      const k = Math.min(limit, selectedUsers.length);
+      // نوع المجموعة (شركة/مركز/مديرية) بيحدد المراجعين المسموحين ليها
+      const groupType = classifyCsvEntityType(getCsvRowCompany(rows[0] || allGroupRows[0]));
+      const typePool = getSmartDistTypePool(groupType, selectedUsers);
+      const k = Math.min(limit, typePool.length);
       const previous = new Set(getSmartDistPreviousUsers(history, ruleKey, currentDate));
       // الأولوية: اللي مخدش مجموعة مقيدة تانية النهارده (عشان التوازن)، بعدين اللي مخدش المجموعة دي آخر يوم،
       // بعدين الأقل حِملًا، والتعادل بترتيب عشوائي
-      let candidates = selectedUsers
+      let candidates = typePool
         .filter(u => perPerson > 0 || counts[u] < capOf(u))
         .sort((a, b) =>
           (usedToday.has(a) ? 1 : 0) - (usedToday.has(b) ? 1 : 0) ||
@@ -5802,9 +5860,11 @@ function runSmartCsvDistribution() {
   const freeSorted = freeRows
     .map((row, i) => ({ row, i, ts: sendTs(row) }))
     .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+  const typePools = {};
+  CSV_ENTITY_TYPES.forEach(t => typePools[t.key] = getSmartDistTypePool(t.key, selectedUsers));
   for (const { row } of freeSorted) {
-    const user = pickLeastLoaded(selectedUsers);
-    if (!user) break;
+    const user = pickLeastLoaded(typePools[classifyCsvEntityType(getCsvRowCompany(row))]);
+    if (!user) continue; // نوع ده خلص مكانه، بنكمل الباقي للأنواع التانية
     assign(row, user);
   }
   const freeLeft = freeRows.filter(r => !r.reviewer).length;
@@ -5815,7 +5875,8 @@ function runSmartCsvDistribution() {
   renderCsvDistSummary(counts, leftover + alreadyAssignedCount);
 
   if (freeLeft > 0) {
-    smartReport.push({ company: 'باقي الشركات', total: freeRows.length - freeLeft, done: freeRows.length - freeLeft, group: [], repeated: [], skipped: freeLeft, available: freeRows.length, range: '', freeNote: true });
+    const leftByType = CSV_ENTITY_TYPES.map(t => ({ t, n: freeRows.filter(r => !r.reviewer && classifyCsvEntityType(getCsvRowCompany(r)) === t.key).length })).filter(x => x.n > 0);
+    smartReport.push({ typeNote: leftByType.map(x => `${x.n} ${x.t.label}`).join('، '), company: 'باقي الجهات (غير القواعد)', total: freeRows.length - freeLeft, done: freeRows.length - freeLeft, group: [], repeated: [], skipped: freeLeft, available: freeRows.length, range: '', freeNote: true });
   }
   if (smartReport.length > 0) {
     const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
@@ -5824,7 +5885,7 @@ function runSmartCsvDistribution() {
       const rep = r.repeated.length > 0 ? ` <span style="color: var(--text-muted);">(${r.repeated.map(nameOf).join('، ')} كان واخدها آخر مرة، مفيش بديل كفاية)</span>` : '';
       const cut = r.skipped > 0 ? ` <span style="color: var(--text-muted);">(اتاخد ${r.total} من ${r.available}، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع)</span>` : '';
       const rg = r.range ? ` <span style="color: var(--text-muted);">[تاريخ الإرسال ${r.range}]</span>` : '';
-      if (r.freeNote) return `<div>• ${r.company}: اتوزع ${r.done} من ${r.available} (الأقدم الأول حسب تاريخ الإرسال)، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع بسبب التارجت</div>`;
+      if (r.freeNote) return `<div>• ${r.company}: اتوزع ${r.done} من ${r.available} (الأقدم الأول حسب تاريخ الإرسال)، والباقي ${r.skipped} (${r.typeNote}) الأحدث فضلوا من غير توزيع بسبب التارجت</div>`;
       return `<div>• ${r.company}: ${r.done} طلب ← ${r.group.map(nameOf).join('، ') || '—'}${rg}${cut}${warn}${rep}</div>`;
     }).join('');
     document.getElementById('csv-dist-summary').insertAdjacentHTML('afterbegin',

@@ -5496,10 +5496,18 @@ function getSmartDistTypePool(type, selectedUsers) {
   return pool.length > 0 ? pool : selectedUsers;
 }
 
+function smartDistTypeSummaryText(key) {
+  const t = CSV_ENTITY_TYPES.find(x => x.key === key);
+  const n = (csvDistTypeUsers[key] || []).length;
+  return `باقي ${t.label}: ${n === 0 ? 'الكل' : n + ' مراجع'} ▾`;
+}
+
 function toggleSmartDistTypeUser(type, username, checked) {
   const list = new Set(csvDistTypeUsers[type] || []);
   if (checked) list.add(username); else list.delete(username);
   csvDistTypeUsers[type] = Array.from(list);
+  const sum = document.getElementById('smart-type-sum-' + type);
+  if (sum) sum.textContent = smartDistTypeSummaryText(type);
   renderSmartDistMatches();
 }
 
@@ -5509,18 +5517,24 @@ function renderSmartDistTypes() {
   const selected = Array.from(document.querySelectorAll('.csv-dist-user-checkbox:checked')).map(cb => cb.value);
   const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
   CSV_ENTITY_TYPES.forEach(t => { csvDistTypeUsers[t.key] = (csvDistTypeUsers[t.key] || []).filter(u => selected.includes(u)); });
-  container.innerHTML = `
-    <div style="font-size: 13px; font-weight: 700; margin-bottom: 4px;">🧩 مراجعين كل نوع (فاضي = كل المراجعين المختارين)</div>
-    <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">النوع بيتحدد من اسم الجهة: فيها "مديرية" = مديرية، فيها "مركز" = مركز، غير كده = شركة. كل نوع (شركات الفيرتكس وباقي الشركات، مراكز المنيا وباقي المراكز، المديريات) بيتوزع على المراجعين المحددين له بس.</div>
-    ${CSV_ENTITY_TYPES.map(t => `
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
-        <span style="font-size: 12px; font-weight: 700; min-width: 70px;">${t.label}:</span>
+  // أي قايمة منسدلة مفتوحة نفضل فاتحينها بعد إعادة الرسم
+  container.innerHTML = CSV_ENTITY_TYPES.map(t => `
+    <details class="smart-type-dd" style="position: relative;">
+      <summary id="smart-type-sum-${t.key}" style="cursor: pointer; list-style: none; font-size: 12px; padding: 5px 10px; background: var(--bg-dark); border: 1px solid var(--card-border); border-radius: 6px; white-space: nowrap;">${smartDistTypeSummaryText(t.key)}</summary>
+      <div style="position: absolute; z-index: 20; inset-inline-start: 0; top: 100%; margin-top: 4px; min-width: 200px; max-height: 240px; overflow-y: auto; padding: 8px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35);">
         ${selected.length === 0 ? '<span style="font-size: 12px; color: var(--text-muted);">اختار مراجعين الأول</span>' : selected.map(u => `
-          <label style="display: flex; align-items: center; gap: 4px; font-size: 12px; background: var(--bg-dark); border: 1px solid var(--card-border); padding: 3px 8px; border-radius: 6px; cursor: pointer;">
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 2px; cursor: pointer;">
             <input type="checkbox" ${csvDistTypeUsers[t.key].includes(u) ? 'checked' : ''} onchange="toggleSmartDistTypeUser('${t.key}', '${u}', this.checked)">${nameOf(u)}
           </label>`).join('')}
-      </div>`).join('')}`;
+      </div>
+    </details>`).join('');
   renderSmartDistMatches();
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('click', e => {
+    document.querySelectorAll('.smart-type-dd[open]').forEach(d => { if (!d.contains(e.target)) d.removeAttribute('open'); });
+  });
 }
 
 function getSmartDistRules() {
@@ -5537,21 +5551,17 @@ function renderSmartDistRules() {
   const container = document.getElementById('smart-dist-rules-list');
   if (!container) return;
   const rules = getSmartDistRules();
-  if (rules.length === 0) {
-    container.innerHTML = `<p style="font-size: 12px; color: var(--text-muted);">مفيش قواعد، كل الشركات هتتوزع عادي.</p>`;
-  } else {
-    container.innerHTML = rules.map((r, i) => `
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        <input type="text" class="filter-select" value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة أو جزء منه" onchange="updateSmartDistRule(${i}, 'keywords', this.value)" style="flex: 1; min-width: 180px; padding: 6px 10px; font-size: 13px;">
-        <label style="font-size: 12px; color: var(--text-muted);">عدد المراجعين:</label>
-        <input type="number" class="filter-select" min="1" value="${r.reviewers || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)" style="width: 70px; padding: 6px 8px; font-size: 13px;">
-        <label style="font-size: 12px; color: var(--text-muted);" title="أقصى عدد ياخده كل مراجع من الشركة دي، من غير ما التارجت العام يوقفه">الحد لكل مراجع:</label>
-        <input type="number" class="filter-select" min="1" value="${r.perPerson || ''}" placeholder="التارجت" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)" style="width: 80px; padding: 6px 8px; font-size: 13px;">
-        <label style="font-size: 12px; color: var(--text-muted);">عدد الطلبات المطلوب توزيعها:</label>
-        <input type="number" class="filter-select" min="1" value="${r.max || ''}" placeholder="الكل" onchange="updateSmartDistRule(${i}, 'max', this.value)" style="width: 80px; padding: 6px 8px; font-size: 13px;">
-        <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 4px 10px; font-size: 12px;">🗑️</button>
+  const inp = 'class="filter-select" style="padding: 5px 8px; font-size: 13px; width: 100%; box-sizing: border-box;"';
+  container.innerHTML = rules.length === 0
+    ? `<p style="font-size: 12px; color: var(--text-muted);">مفيش قواعد، كل الشركات هتتوزع عادي.</p>`
+    : rules.map((r, i) => `
+      <div style="display: grid; grid-template-columns: minmax(140px, 1fr) 80px 80px 80px 34px; gap: 6px; align-items: center;">
+        <input type="text" ${inp} value="${String(r.keywords).replace(/"/g, '&quot;')}" placeholder="اسم الشركة" onchange="updateSmartDistRule(${i}, 'keywords', this.value)">
+        <input type="number" min="1" ${inp} value="${r.reviewers || ''}" placeholder="الكل" title="عدد المراجعين" onchange="updateSmartDistRule(${i}, 'reviewers', this.value)">
+        <input type="number" min="1" ${inp} value="${r.perPerson || ''}" placeholder="التارجت" title="الحد لكل مراجع (يتخطى التارجت العام)" onchange="updateSmartDistRule(${i}, 'perPerson', this.value)">
+        <input type="number" min="1" ${inp} value="${r.max || ''}" placeholder="الكل" title="عدد الطلبات المطلوب توزيعها (الأقدم الأول)" onchange="updateSmartDistRule(${i}, 'max', this.value)">
+        <button type="button" class="btn btn-secondary" onclick="removeSmartDistRule(${i})" style="padding: 3px 0; font-size: 12px;">🗑️</button>
       </div>`).join('');
-  }
   renderSmartDistMatches();
 }
 

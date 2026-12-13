@@ -5324,12 +5324,17 @@ function onCsvDistUserTargetChange(input, username) {
   if (v > 0) csvDistUserTargets[username] = v; else delete csvDistUserTargets[username];
 }
 
+// الاختيار الافتراضي للتوزيع: المراجعين بس من غير الأدمن (زرار "تحديد الكل" لسه بيحدد الكل)
+function getDefaultCsvDistUsernames() {
+  return ALL_PROFILES.filter(p => p.role !== 'admin').map(p => p.username);
+}
+
 function populateCsvDistUsersList() {
   renderSmartDistRules();
   const container = document.getElementById('csv-dist-users-list');
 
   if (!csvDistUserSelection) {
-    csvDistUserSelection = new Set(getUsernames()); // أول مرة بس: الكل متحدد افتراضيًا
+    csvDistUserSelection = new Set(getDefaultCsvDistUsernames()); // أول مرة بس: المراجعين متحددين (من غير الأدمن)
   }
 
   container.innerHTML = '';
@@ -5349,7 +5354,7 @@ function populateCsvDistUsersList() {
 }
 
 function onCsvDistUserToggle(checkbox) {
-  if (!csvDistUserSelection) csvDistUserSelection = new Set(getUsernames());
+  if (!csvDistUserSelection) csvDistUserSelection = new Set(getDefaultCsvDistUsernames());
   if (checkbox.checked) csvDistUserSelection.add(checkbox.value);
   else csvDistUserSelection.delete(checkbox.value);
   renderSmartDistTypes();
@@ -5921,6 +5926,8 @@ function runSmartCsvDistribution() {
 
   // 1) المجموعات المقيدة الأول: الأضيق (أقل عدد مراجعين) ثم الأكبر حجمًا
   const smartReport = [];
+  const maxSkippedRows = new Set(); // طلبات برة "عدد الطلبات المطلوب" في قاعدة: ممنوع تتوزع حتى في التكملة
+  const topUpRows = new Set();      // طلبات اتوزعت تكملة للتارجت
   const usedToday = new Set(); // اللي خد مجموعة مقيدة النهارده، نحاول منديهوش مجموعة تانية
   let leftover = 0;
   Object.values(constrained)
@@ -5933,6 +5940,7 @@ function runSmartCsvDistribution() {
       const picked = max > 0 ? sorted.slice(0, max) : sorted;
       const rows = picked.map(x => x.row);
       const skipped = allGroupRows.length - rows.length; // اللي برة العدد المطلوب، بيفضل من غير مراجع
+      sorted.slice(max > 0 ? max : sorted.length).forEach(x => maxSkippedRows.add(x.row));
       // نوع المجموعة (شركة/مركز/مديرية) بيحدد المراجعين المسموحين ليها
       const groupType = classifyCsvEntityType(getCsvRowCompany(rows[0] || allGroupRows[0]));
       // لو القاعدة ليها مراجعين محددين بيتاخدوا هما كلهم، وإلا بنختار تلقائي من مراجعين النوع
@@ -5981,7 +5989,7 @@ function runSmartCsvDistribution() {
       const repeated = group.filter(u => previous.has(u));
       const dated = picked.filter(x => !isNaN(x.ts));
       const range = dated.length > 0 ? `من ${formatSendDateTs(dated[0].ts)} لحد ${formatSendDateTs(dated[dated.length - 1].ts)}` : '';
-      smartReport.push({ company: label, total: rows.length, done, group, repeated, skipped, available: allGroupRows.length, range });
+      smartReport.push({ company: label, total: rows.length, done, group, repeated, skipped, available: allGroupRows.length, range, rowsRef: rows, allRows: allGroupRows });
     });
   _writeCache(SMART_DIST_HISTORY_KEY, history);
 
@@ -5998,8 +6006,22 @@ function runSmartCsvDistribution() {
     if (!user) continue; // نوع ده خلص مكانه، بنكمل الباقي للأنواع التانية
     assign(row, user);
   }
+  // 3) تكملة التارجت: أي مراجع لسه تحت التارجت ياخد من الطلبات اللي فاضلة (أي نوع، الأقدم الأول)
+  // ماعدا الطلبات اللي القاعدة نفسها حددت إنها برة العدد المطلوب
+  const leftoverPool = distributableRows
+    .filter(r => !r.reviewer && !maxSkippedRows.has(r))
+    .map((row, i) => ({ row, i, ts: sendTs(row) }))
+    .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+  const topUpByUser = {};
+  for (const { row } of leftoverPool) {
+    const user = pickLeastLoaded(selectedUsers);
+    if (!user) break; // كل المراجعين وصلوا للتارجت
+    assign(row, user);
+    topUpRows.add(row);
+    topUpByUser[user] = (topUpByUser[user] || 0) + 1;
+  }
   const freeLeft = freeRows.filter(r => !r.reviewer).length;
-  leftover += freeLeft;
+  leftover = distributableRows.filter(r => !r.reviewer).length;
 
   sortParsedCsvDataByReviewer(selectedUsers);
   renderCsvPreview(parsedCsvData);
@@ -6011,14 +6033,23 @@ function runSmartCsvDistribution() {
   }
   if (smartReport.length > 0) {
     const nameOf = u => (ALL_PROFILES.find(p => p.username === u) || {}).name || u;
+    smartReport.forEach(r => {
+      if (!r.rowsRef) return;
+      r.topUp = r.allRows.filter(x => topUpRows.has(x)).length;
+      r.done = r.rowsRef.filter(x => x.reviewer).length - r.rowsRef.filter(x => topUpRows.has(x)).length;
+      r.unassigned = r.rowsRef.filter(x => !x.reviewer).length; // لسه من غير مراجع حتى بعد التكملة
+    });
     const lines = smartReport.map(r => {
-      const warn = r.done < r.total ? ` <span style="color: var(--badge-hold-text);">(${r.total - r.done} طلب متوزعش بسبب التارجت، زوّد التارجت أو "الحد لكل مراجع" أو عدد المراجعين)</span>` : '';
+      const warn = (r.rowsRef ? r.unassigned > 0 : r.done < r.total) ? ` <span style="color: var(--badge-hold-text);">(${r.rowsRef ? r.unassigned : r.total - r.done} طلب متوزعش بسبب التارجت، زوّد التارجت أو "الحد لكل مراجع" أو عدد المراجعين)</span>` : '';
+      const tu = r.topUp > 0 ? ` <span style="color: var(--text-muted);">(${r.topUp} طلب منها اتوزعوا تكملة لتارجت مراجعين تانيين)</span>` : '';
       const rep = r.repeated.length > 0 ? ` <span style="color: var(--text-muted);">(${r.repeated.map(nameOf).join('، ')} كان واخدها آخر مرة، مفيش بديل كفاية)</span>` : '';
       const cut = r.skipped > 0 ? ` <span style="color: var(--text-muted);">(اتاخد ${r.total} من ${r.available}، والباقي ${r.skipped} الأحدث فضلوا من غير توزيع)</span>` : '';
       const rg = r.range ? ` <span style="color: var(--text-muted);">[تاريخ الإرسال ${r.range}]</span>` : '';
       if (r.freeNote) return `<div>• ${r.company}: اتوزع ${r.done} من ${r.available} (الأقدم الأول حسب تاريخ الإرسال)، والباقي ${r.skipped} (${r.typeNote}) الأحدث فضلوا من غير توزيع بسبب التارجت</div>`;
-      return `<div>• ${r.company}: ${r.done} طلب ← ${r.group.map(nameOf).join('، ') || '—'}${rg}${cut}${warn}${rep}</div>`;
-    }).join('');
+      return `<div>• ${r.company}: ${r.done} طلب ← ${r.group.map(nameOf).join('، ') || '—'}${rg}${cut}${tu}${warn}${rep}</div>`;
+    }).join('') + (Object.keys(topUpByUser).length > 0
+      ? `<div style="margin-top: 6px;">• تكملة التارجت من الطلبات الفاضلة: ${Object.entries(topUpByUser).map(([u, n]) => `${nameOf(u)} +${n}`).join('، ')}</div>`
+      : '');
     document.getElementById('csv-dist-summary').insertAdjacentHTML('afterbegin',
       `<div style="font-size: 12px; margin-bottom: 12px; padding: 10px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 8px;">
         <div style="font-weight: 700; margin-bottom: 6px;">⚡ المجموعات المقيدة (بتتبدل كل يوم):</div>${lines}

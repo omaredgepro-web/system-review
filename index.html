@@ -457,6 +457,11 @@
 
               
 
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px;">
+                <label style="font-size: 12px; font-weight: 700;" title="لو فاضية: الترتيب بتاريخ إرسال الشركة بس (الأقدم أولاً). لو كتبت رقم: الحالتين بيتخلطوا بالنسبة دي، والأقدم أولاً جوه كل حالة.">📊 نسبة "تم إعادة المراجعة":</label>
+                <input type="number" id="smart-dist-ratio-input" class="filter-select" min="0" max="100" placeholder="بدون" onchange="saveSmartDistRatio(this.value)" style="width: 80px; padding: 5px 8px; font-size: 13px;">
+                <span style="font-size: 12px; color: var(--text-muted);">% والباقي "جاري المراجعة" (الأقدم تاريخ إرسال أولاً جوه كل حالة)</span>
+              </div>
               <div style="font-size: 12px; font-weight: 700; margin: 12px 0 6px;">القواعد</div>
               <div style="display: grid; grid-template-columns: minmax(130px, 1fr) 150px 64px 74px 74px 34px; gap: 6px; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">
                 <span>الشركة / المركز / المديرية (من الشيت)</span><span>المراجعين</span><span>عددهم</span><span>لكل مراجع</span><span>عدد الطلبات</span><span></span>

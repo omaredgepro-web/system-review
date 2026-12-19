@@ -170,6 +170,7 @@ let _printReadyCheckChain = Promise.resolve();
 let printDistCounts = {}; // username -> العدد المطلوب توزيعه عليه (توزيع بالترتيب حسب الشيت)
 // ============ حالة تاب توزيع "جاهز على الطباعة" ============
 let parsedReadyDistNumbers = [];
+let readyDistTypeByNumber = {}; // order_number -> 'تعمير' | 'عادي' (متحدد من عمود "الشركة" في الشيت)
 let readyDistLayoutAssignments = {}; // order_number -> اسم الأدمن (المسؤول) المخصص ليه
 let readyDistLayoutSelection = null;
 let readyDistExcludedRows = []; // صفوف الأرقام اللي اتشالت من المعاينة لأنها موجودة بالفعل في جاهز على الطباعة
@@ -4007,6 +4008,32 @@ function extractOrderNumbersFromRows(rows) {
   return rows
     .map(row => String(row[matchedKey] || '').trim())
     .filter(v => v !== '');
+}
+
+// نوع الشهادة من عمود "الشركة" في الشيت: لو القيمة فيها تعمير أو امتياز يبقى "تعمير"، أي حاجة تانية "عادي".
+// لو الشيت مفيهوش عمود الشركة بيرجع found = false والنوع بيتحدد من القايمة المنسدلة.
+function extractOrderTypesFromRows(rows) {
+  const out = { found: false, map: {} };
+  if (!rows || rows.length === 0) return out;
+  const keys = Object.keys(rows[0]);
+  const numKey = keys.find(k => ORDER_NUMBER_ALIASES.includes(normalizeHeaderKey(k)));
+  const companyKey = keys.find(k => ['الشركه', 'شركه', 'company'].includes(normalizeArabicForMatch(k)));
+  if (!numKey || !companyKey) return out;
+  out.found = true;
+  rows.forEach(row => {
+    const num = String(row[numKey] || '').trim();
+    if (!num) return;
+    const company = normalizeArabicForMatch(row[companyKey]);
+    out.map[num] = (company.includes('تعمير') || company.includes('امتياز')) ? 'تعمير' : 'عادي';
+  });
+  return out;
+}
+
+// النوع الفعلي لرقم طلب في توزيع جاهز على الطباعة: اختيار يدوي (عادي/تعمير) يغلب، وإلا من عمود الشركة، وإلا عادي
+function getReadyDistEffectiveType(num) {
+  const sel = (document.getElementById('ready-dist-cert-type-select') || {}).value;
+  if (sel === 'عادي' || sel === 'تعمير') return sel;
+  return readyDistTypeByNumber[num] || 'عادي';
 }
 
 // ============ ⚡ توزيع سريع بالأرقام (بدون ملف) - تاب توزيع طلبات الطباعة ============
@@ -12054,9 +12081,12 @@ async function handleMultipleReadyDistFiles(fileList) {
 
   try {
     let allNewNumbers = [];
+    let filesWithoutCompanyCol = 0;
     for (const file of files) {
       const rawRows = await parseFileToRows(file);
       const extracted = extractOrderNumbersFromRows(rawRows);
+      const typeInfo = extractOrderTypesFromRows(rawRows);
+      if (typeInfo.found) Object.assign(readyDistTypeByNumber, typeInfo.map); else filesWithoutCompanyCol++;
       if (extracted.length === 0 && rawRows.length > 0) {
         alert(`معرفتش ألاقي عمود رقم الطلب في الملف "${file.name}". تأكد إن اسم العمود واحد من: رقم الطلب / order_number / requestnumber.`);
         continue;
@@ -12065,7 +12095,9 @@ async function handleMultipleReadyDistFiles(fileList) {
     }
 
     parsedReadyDistNumbers = [...new Set(parsedReadyDistNumbers.concat(allNewNumbers))];
-    document.getElementById('ready-dist-file-name-display').innerText = `تم إضافة: ${namesLabel} (الإجمالي الآن ${parsedReadyDistNumbers.length} رقم طلب)`;
+    const typeCounts = parsedReadyDistNumbers.reduce((acc, n) => { acc[getReadyDistEffectiveType(n)]++; return acc; }, { 'عادي': 0, 'تعمير': 0 });
+    const noColNote = filesWithoutCompanyCol > 0 ? ` | ${filesWithoutCompanyCol} ملف من غير عمود "الشركة" (نوعهم بيتحدد من القايمة، وافتراضي عادي)` : '';
+    document.getElementById('ready-dist-file-name-display').innerText = `تم إضافة: ${namesLabel} (الإجمالي الآن ${parsedReadyDistNumbers.length} رقم طلب: ${typeCounts['عادي']} عادي، ${typeCounts['تعمير']} تعمير)${noColNote}`;
     renderReadyDistPreview();
   } catch (err) {
     alert('تعذّر قراءة أحد الملفات: ' + err.message);
@@ -12119,10 +12151,11 @@ function renderReadyDistPreview() {
     <tr>
       <td class="order-no-cell">${num}</td>
       <td>${readyDistLayoutAssignments[num] ? getDisplayName(readyDistLayoutAssignments[num]) : '-'}</td>
+      <td>${getReadyDistEffectiveType(num) === 'تعمير' ? '📠 تعمير' : '🖨️ عادي'}</td>
     </tr>
   `).join('');
   if (parsedReadyDistNumbers.length > PREVIEW_LIMIT) {
-    tbody.innerHTML += `<tr><td colspan="2" style="text-align:center; color: var(--text-muted);">... و ${parsedReadyDistNumbers.length - PREVIEW_LIMIT} رقم إضافي (معروضين جزئيًا هنا بس هيترفعوا كلهم)</td></tr>`;
+    tbody.innerHTML += `<tr><td colspan="3" style="text-align:center; color: var(--text-muted);">... و ${parsedReadyDistNumbers.length - PREVIEW_LIMIT} رقم إضافي (معروضين جزئيًا هنا بس هيترفعوا كلهم)</td></tr>`;
   }
 }
 
@@ -12364,6 +12397,7 @@ function removeReadyDistDuplicatesFromBatch() {
 function resetReadyDistData() {
   if (parsedReadyDistNumbers.length > 0 && !confirm('هل تريد مسح كل الأرقام المرفوعة حاليًا والبدء من جديد؟')) return;
   parsedReadyDistNumbers = [];
+  readyDistTypeByNumber = {};
   readyDistLayoutAssignments = {};
   readyDistLayoutSelection = null;
   readyDistExcludedRows = [];
@@ -12442,13 +12476,12 @@ async function uploadReadyDistOrdersToSupabase() {
     // بدل تحميل الجدول كله - ثم نفصل الجديد عن المكرر
     if (btn) btn.innerText = 'جاري فحص التكرار...';
     try { await fetchReadyRowsByOrderNumbers(parsedReadyDistNumbers); } catch (e) { console.warn('فحص التكرار:', e.message); }
-    const certTypeForBatch = (document.getElementById('ready-dist-cert-type-select') || {}).value || 'عادي';
     const { fresh, allowedDuplicates, skippedCount } = checkReadyDuplicatesAndConfirm(parsedReadyDistNumbers);
 
     const buildRow = (num) => {
       // أي طلب جديد بينزل بحالة "لم يتم المراجعة" افتراضيًا، والتوزيع على المسؤول فقط
       // (المراجع بيتحدد بعد كده من تاب العرض: نافذة التحديث أو التغيير الجماعي)
-      const row = { order_number: num, date: batchDate, cert_type: certTypeForBatch, status: 'لم يتم المراجعة' };
+      const row = { order_number: num, date: batchDate, cert_type: getReadyDistEffectiveType(num), status: 'لم يتم المراجعة' };
       if (readyDistLayoutAssignments[num]) row.Layout = readyDistLayoutAssignments[num];
       return row;
     };

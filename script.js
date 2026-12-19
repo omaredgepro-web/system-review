@@ -170,6 +170,9 @@ let _printReadyCheckChain = Promise.resolve();
 let printDistCounts = {}; // username -> العدد المطلوب توزيعه عليه (توزيع بالترتيب حسب الشيت)
 // ============ حالة تاب توزيع "جاهز على الطباعة" ============
 let parsedReadyDistNumbers = [];
+let readyDistExcludedOther = {};      // order_number -> [{source: 'الشهادات'|'المواقف', row}] أرقام اتستبعدت لأنها موجودة في الشهادات أو المواقف
+let readyDistOtherChecked = new Set(); // أرقام اتفحصت بالفعل في الشهادات والمواقف (عشان منفحصهاش مرتين)
+let _readyDistOtherChain = Promise.resolve();
 let readyDistTypeByNumber = {}; // order_number -> 'تعمير' | 'عادي' (متحدد من عمود "الشركة" في الشيت)
 let readyDistLayoutAssignments = {}; // order_number -> اسم الأدمن (المسؤول) المخصص ليه
 let readyDistLayoutSelection = null;
@@ -12293,6 +12296,72 @@ function exportReadyDistLeftoverExcel() {
   exportNumbersToSimpleExcel(parsedReadyDistNumbers.filter(n => !readyDistLayoutAssignments[n]), 'الباقي بدون توزيع', 'باقي_توزيع_جاهز_على_الطباعة');
 }
 
+// فحص أرقام الدفعة في جدولي الشهادات (layout) والمواقف (mawaqef) من السيرفر. بيرجع الأرقام اللي لقاها (مرة واحدة لكل رقم).
+// الأرقام دي بتتسجل في readyDistExcludedOther بحالتها الحالية، وبتتشال من الدفعة تلقائيًا.
+function checkReadyDistOtherTables(nums) {
+  _readyDistOtherChain = _readyDistOtherChain.then(async () => {
+    const todo = [...new Set((nums || []).map(n => String(n).trim()).filter(Boolean))].filter(n => !readyDistOtherChecked.has(n));
+    if (todo.length === 0) return [];
+    const found = {};
+    try {
+      for (const [table, label] of [[CERT_TABLE_NAME, 'الشهادات'], [MAWAQEF_TABLE_NAME, 'المواقف']]) {
+        for (let i = 0; i < todo.length; i += 200) {
+          const batch = todo.slice(i, i + 200);
+          const { data, error } = await supabaseClient.from(table).select('*').in('order_number', batch);
+          if (error) throw error;
+          (data || []).forEach(row => {
+            const key = String(row.order_number).trim();
+            (found[key] = found[key] || []).push({ source: label, row });
+          });
+        }
+      }
+    } catch (e) {
+      console.warn('فحص الشهادات/المواقف:', e.message);
+      return []; // منعلّمهمش اتفحصوا، يتفحصوا تاني المرة الجاية
+    }
+    todo.forEach(n => readyDistOtherChecked.add(n));
+    Object.keys(found).forEach(n => { readyDistExcludedOther[n] = found[n]; });
+    return Object.keys(found);
+  }).catch(() => []);
+  return _readyDistOtherChain;
+}
+
+function removeReadyDistNumbersFromBatch(nums) {
+  const set = new Set((nums || []).map(String));
+  parsedReadyDistNumbers = parsedReadyDistNumbers.filter(n => !set.has(String(n)));
+  set.forEach(n => { delete readyDistLayoutAssignments[n]; });
+}
+
+function getReadyDistExcludedAllCount() {
+  return getReadyDistDuplicateRowsForExport().length + Object.keys(readyDistExcludedOther).length;
+}
+
+function renderReadyDistOtherExcludedHtml() {
+  const nums = Object.keys(readyDistExcludedOther);
+  if (nums.length === 0) return '';
+  let html = `<div style="margin-top: 14px;">
+    <p style="color: var(--badge-hold-text); font-weight:800; margin-bottom:6px;">🚫 ${nums.length} رقم طلب موجود بالفعل في الشهادات أو المواقف — اتستبعدوا تلقائيًا من الدفعة (مش هيتوزعوا ولا هيترفعوا):</p>
+    <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${getReadyDistExcludedAllCount()})</button>
+    </div>
+    <div style="max-height:220px; overflow-y:auto; border: 1px solid var(--badge-hold-text); border-radius: 6px;">
+    <table style="width:100%; font-size:12px;"><thead><tr>
+      <th style="padding:6px;">رقم الطلب</th><th style="padding:6px;">موجود في</th><th style="padding:6px;">الحالة</th><th style="padding:6px;">التاريخ</th>
+    </tr></thead><tbody>`;
+  nums.slice(0, 300).forEach(n => {
+    readyDistExcludedOther[n].forEach(e => {
+      html += `<tr>
+        <td style="padding:6px; text-align:center;">${n}</td>
+        <td style="padding:6px; text-align:center;">${e.source === 'المواقف' ? '🅿️ المواقف' : '📜 الشهادات'}</td>
+        <td style="padding:6px; text-align:center;">${(e.row.status && String(e.row.status).trim()) || '-'}</td>
+        <td style="padding:6px; text-align:center;">${extractDateString(e.row) || '-'}</td>
+      </tr>`;
+    });
+  });
+  html += `</tbody></table></div>${nums.length > 300 ? `<p style="font-size:11px; color: var(--text-muted); margin-top:4px;">(معروض أول 300 رقم، والإكسيل فيه الكل)</p>` : ''}</div>`;
+  return html;
+}
+
 // كل الأرقام المستبعدة (الموجودة بالفعل في جاهز على الطباعة): الظاهرة في المعاينة + اللي اتشالت قبل كده
 function getReadyDistDuplicateRowsForExport() {
   const byNum = new Map();
@@ -12302,21 +12371,33 @@ function getReadyDistDuplicateRowsForExport() {
 }
 
 function exportReadyDistDuplicatesExcel() {
-  const rows = getReadyDistDuplicateRowsForExport();
-  if (rows.length === 0) { alert('لا توجد طلبات مستبعدة لتحميلها.'); return; }
-  const exportRows = rows.map(o => ({
+  const readyRows = getReadyDistDuplicateRowsForExport();
+  const otherNums = Object.keys(readyDistExcludedOther);
+  if (readyRows.length === 0 && otherNums.length === 0) { alert('لا توجد طلبات مستبعدة لتحميلها.'); return; }
+  const exportRows = [];
+  readyRows.forEach(o => exportRows.push({
     'رقم الطلب': o.order_number || '-',
+    'مستبعد لأنه موجود في': 'جاهز على الطباعة',
+    'الحالة الحالية': (o.status && String(o.status).trim()) || 'لم يتم المراجعة',
     'المسؤول الحالي': getDisplayName(o.Layout || o.layout) || 'غير موزّع',
     'المراجع الحالي': getDisplayName(o.reviewer) || '-',
-    'الحالة الحالية': (o.status && String(o.status).trim()) || 'لم يتم المراجعة',
     'التاريخ الحالي': extractDateString(o) || '-',
     'النوع': o.cert_type || 'عادي'
   }));
+  otherNums.forEach(n => (readyDistExcludedOther[n] || []).forEach(e => exportRows.push({
+    'رقم الطلب': n,
+    'مستبعد لأنه موجود في': e.source,
+    'الحالة الحالية': (e.row.status && String(e.row.status).trim()) || '-',
+    'المسؤول الحالي': getDisplayName(e.row.Layout || e.row.layout) || '-',
+    'المراجع الحالي': getDisplayName(e.row.reviewer) || '-',
+    'التاريخ الحالي': extractDateString(e.row) || '-',
+    'النوع': e.row.cert_type || '-'
+  })));
   const ws = XLSX.utils.json_to_sheet(exportRows);
-  ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 16 }, { wch: 10 }];
+  ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 20 }, { wch: 18 }, { wch: 18 }, { wch: 16 }, { wch: 10 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'مستبعد - موجود بالفعل');
-  XLSX.writeFile(wb, `مستبعد_موجود_في_جاهز_على_الطباعة_${new Date().toISOString().split('T')[0]}.xlsx`);
+  XLSX.writeFile(wb, `مستبعد_من_توزيع_جاهز_على_الطباعة_${new Date().toISOString().split('T')[0]}.xlsx`);
 }
 
 async function renderReadyDistDuplicatesPanel() {
@@ -12325,13 +12406,30 @@ async function renderReadyDistDuplicatesPanel() {
   if (!area || !container) return;
 
   if (!parsedReadyDistNumbers || parsedReadyDistNumbers.length === 0) {
-    area.style.display = 'none';
-    container.innerHTML = '';
     window.lastReadyDistDupNums = [];
+    // لو فيه أرقام اتستبعدت (شهادات/مواقف/مكرر) نفضل نعرضها عشان تحميل الإكسيل يفضل متاح
+    const othersHtml = renderReadyDistOtherExcludedHtml();
+    const removedOnly = (readyDistExcludedRows || []).length;
+    if (!othersHtml && removedOnly === 0) {
+      area.style.display = 'none';
+      container.innerHTML = '';
+    } else {
+      area.style.display = 'block';
+      container.innerHTML = `<p style="font-size:12px; color: var(--text-muted);">كل الأرقام اتستبعدت من الدفعة.</p>` + othersHtml +
+        (removedOnly > 0 ? `<button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px; margin-top:8px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${getReadyDistExcludedAllCount()})</button>` : '');
+    }
     return;
   }
   // فحص سريع عبر السيرفر بس للأرقام المرفوعة حاليًا (بدل تحميل الجدول كله)
   try { await fetchReadyRowsByOrderNumbers(parsedReadyDistNumbers); } catch (e) { console.warn('فحص تكرار جاهز على الطباعة:', e.message); }
+
+  // استبعاد تلقائي: أي رقم موجود في الشهادات أو المواقف بيتشال من الدفعة (وبيتسجل بحالته للإكسيل)
+  const foundOther = await checkReadyDistOtherTables(parsedReadyDistNumbers);
+  if (foundOther.length > 0) {
+    removeReadyDistNumbersFromBatch(foundOther);
+    renderReadyDistPreview(); // بيعيد رسم المعاينة واللوحة دي بالأرقام المتبقية
+    return;
+  }
 
   const existingMap = {};
   (readyMasterData || []).forEach(o => { existingMap[String(o.order_number)] = o; });
@@ -12346,14 +12444,14 @@ async function renderReadyDistDuplicatesPanel() {
     container.innerHTML = `<p style="color: var(--badge-accept-text);">✅ مفيش أي رقم من اللي دخلتهم موجود قبل كده في جدول "جاهز على الطباعة".</p>` +
       (removedCount > 0
         ? `<p style="font-size:12px; color: var(--text-muted); margin-top:6px;">(${removedCount} رقم اتشالوا من المعاينة قبل كده لأنهم موجودين بالفعل)</p>
-           <button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px; margin-top:6px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${removedCount})</button>`
-        : '');
+           <button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px; margin-top:6px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${getReadyDistExcludedAllCount()})</button>`
+        : '') + renderReadyDistOtherExcludedHtml();
     return;
   }
 
   let html = `<p style="color: var(--badge-reject-text); font-weight:800; margin-bottom:6px;">🚨 ${dupNums.length} رقم طلب موجود بالفعل في جدول "جاهز على الطباعة" من قبل — هيتجاهلوا تلقائيًا عند الرفع (مش هيتضافوا مرة تانية):</p>`;
   html += `<div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">`;
-  html += `<button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${getReadyDistDuplicateRowsForExport().length})</button>`;
+  html += `<button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="exportReadyDistDuplicatesExcel()">⬇️ تحميل إكسيل بالمستبعد (${getReadyDistExcludedAllCount()})</button>`;
   html += `<button type="button" class="btn-delete-row" style="padding:6px 12px; font-size:12px;" onclick="removeReadyDistDuplicatesFromBatch()">🗑️ إزالتهم من المعاينة الحالية</button>`;
   html += `</div>`;
 
@@ -12373,6 +12471,7 @@ async function renderReadyDistDuplicatesPanel() {
     </tr>`;
   });
   html += `</tbody></table></div>`;
+  html += renderReadyDistOtherExcludedHtml();
 
   container.innerHTML = html;
 }
@@ -12397,6 +12496,8 @@ function removeReadyDistDuplicatesFromBatch() {
 function resetReadyDistData() {
   if (parsedReadyDistNumbers.length > 0 && !confirm('هل تريد مسح كل الأرقام المرفوعة حاليًا والبدء من جديد؟')) return;
   parsedReadyDistNumbers = [];
+  readyDistExcludedOther = {};
+  readyDistOtherChecked = new Set();
   readyDistTypeByNumber = {};
   readyDistLayoutAssignments = {};
   readyDistLayoutSelection = null;
@@ -12476,6 +12577,17 @@ async function uploadReadyDistOrdersToSupabase() {
     // بدل تحميل الجدول كله - ثم نفصل الجديد عن المكرر
     if (btn) btn.innerText = 'جاري فحص التكرار...';
     try { await fetchReadyRowsByOrderNumbers(parsedReadyDistNumbers); } catch (e) { console.warn('فحص التكرار:', e.message); }
+    // استبعاد أي رقم موجود في الشهادات أو المواقف (لو لسه ماتفحصش)
+    if (btn) btn.innerText = 'جاري فحص الشهادات والمواقف...';
+    const foundOtherNow = await checkReadyDistOtherTables(parsedReadyDistNumbers);
+    if (foundOtherNow.length > 0) {
+      removeReadyDistNumbersFromBatch(foundOtherNow);
+      renderReadyDistPreview();
+      if (parsedReadyDistNumbers.length === 0) {
+        alert('كل الأرقام موجودة بالفعل في الشهادات أو المواقف واتستبعدت، مفيش حاجة تترفع. تقدر تحمل إكسيل بالمستبعد من لوحة الفحص.');
+        return;
+      }
+    }
     const { fresh, allowedDuplicates, skippedCount } = checkReadyDuplicatesAndConfirm(parsedReadyDistNumbers);
 
     const buildRow = (num) => {
@@ -12521,7 +12633,11 @@ async function uploadReadyDistOrdersToSupabase() {
       if (skippedCount > 0) skippedParts.push(`${skippedCount} كانوا مكررين واتجاهلوا`);
       if (ignoredLeftoverCount > 0) skippedParts.push(`${ignoredLeftoverCount} من غير مسؤول اتجاهلوا`);
       const skippedNote = skippedParts.length > 0 ? ` (${skippedParts.join(' و')})` : '';
-      alert(`تم رفع ${insertedCount} رقم طلب بنجاح لجدول "جاهز على الطباعة"!${skippedNote}`);
+      const otherExcludedCount = Object.keys(readyDistExcludedOther).length;
+      const otherNote = otherExcludedCount > 0 ? ` (و${otherExcludedCount} اتستبعدوا لأنهم موجودين في الشهادات أو المواقف)` : '';
+      alert(`تم رفع ${insertedCount} رقم طلب بنجاح لجدول "جاهز على الطباعة"!${skippedNote}${otherNote}`);
+      // لو فيه مستبعد، نعرض تحميل الإكسيل قبل ما الدفعة تتمسح من الشاشة
+      if (getReadyDistExcludedAllCount() > 0 && confirm('عايز تحمّل إكسيل بالأرقام المستبعدة (بحالتها) قبل ما الدفعة تتمسح من الشاشة؟')) exportReadyDistDuplicatesExcel();
       resetReadyDistData();
     }
 

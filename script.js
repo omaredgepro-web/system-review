@@ -171,7 +171,8 @@ let printDistCounts = {}; // username -> العدد المطلوب توزيعه 
 // ============ حالة تاب توزيع "جاهز على الطباعة" ============
 let parsedReadyDistNumbers = [];
 let readyDistExcludedOther = {};      // order_number -> [{source: 'الشهادات'|'المواقف', row}] أرقام اتستبعدت لأنها موجودة في الشهادات أو المواقف
-let readyDistOtherChecked = new Set(); // أرقام اتفحصت بالفعل في الشهادات والمواقف (عشان منفحصهاش مرتين)
+let readyDistOtherChecked = new Set();
+let readyDistReadyChecked = new Set(); // أرقام اتفحصت في جاهز على الطباعة خلال الجلسة دي (عشان الفحص ميتعادش مع كل إعادة رسم) // أرقام اتفحصت بالفعل في الشهادات والمواقف (عشان منفحصهاش مرتين)
 let _readyDistOtherChain = Promise.resolve();
 let readyDistTypeByNumber = {}; // order_number -> 'تعمير' | 'عادي' (متحدد من عمود "الشركة" في الشيت)
 let readyDistLayoutAssignments = {}; // order_number -> اسم الأدمن (المسؤول) المخصص ليه
@@ -3589,7 +3590,9 @@ function handleFileSelect(event) {
 
 // بيتعامل مع أكتر من ملف مرفوع مرة واحدة (أو أكتر من مرة ورا بعض) — كل ملف جديد بيتضاف على اللي قبله
 // بدل ما يمسحه، وكل شيت جوه ملف الإكسيل (لو فيه أكتر من شيت/تبويب) بيتقرأ ويتضاف كمان.
-async function handleMultipleFiles(fileList) {
+function handleMultipleFiles(...args) { return withDistCheck('جاري قراءة الملف وفحص التكرار', () => _handleMultipleFilesInner(...args)); }
+
+async function _handleMultipleFilesInner(fileList) {
   const files = Array.from(fileList).filter(f => {
     const name = f.name.toLowerCase();
     return name.endsWith('.csv') || name.endsWith('.xlsx') || name.endsWith('.xls');
@@ -3883,11 +3886,15 @@ function applyDuplicateRuleToRows(rows) {
 // بيشغّل قاعدة منع التكرار كاملة (تكرار داخل الدفعة + تكرار مع قاعدة البيانات) على parsedCsvData
 // الحالية، ويرجّع تقرير بكل حاجة اتشالت وليه، وكمان بيخزن لستة كل الأرقام المُستبعدة (window.lastAutoRemovedDuplicates)
 // عشان تقدر تنزلها شيت إكسيل بعد كده من اللوحة (مش بس تشوف العدد في رسالة بتختفي).
-async function autoCleanCsvDuplicates() {
+function autoCleanCsvDuplicates(...args) { return withDistCheck('جاري فحص التكرار مع باقي التواريخ', () => _autoCleanCsvDuplicatesInner(...args)); }
+
+async function _autoCleanCsvDuplicatesInner() {
   // فحص التكرار (وخصوصًا "اتقبل قبل كده بأي تاريخ") لازم يشوف كل تواريخ قاعدة البيانات، مش بس تاريخ
   // واحد، وإلا ممكن يسمح بتوزيع طلب اتقفل عليه القرار فعلاً من قبل. بدل ما نحمّل الجدول كله (بطيء
   // ومحتمل يعمل "statement timeout" مع الجداول الكبيرة)، بنجيب بس الصفوف اللي رقمها موجود فعليًا
   // في الملف المرفوع، ونضيفهم لبيانات window.masterData الحالية.
+  const csvDupPanelEl = document.getElementById('csv-duplicates-panel');
+  if (csvDupPanelEl) csvDupPanelEl.innerHTML = distCheckingHtml('جاري فحص التكرار مع باقي التواريخ');
   const orderNumbersInFile = parsedCsvData.map(getCsvRowOrderNumber).filter(Boolean);
   const matchedFromDb = await fetchMasterRowsByOrderNumbers(orderNumbersInFile);
   mergeRowsIntoMasterData(matchedFromDb);
@@ -3978,6 +3985,75 @@ function buildDuplicateCleanupReport(result) {
 
 // بيقرا العمود اللي فيه رقم الطلب بس، بغض النظر عن اسمه بالظبط في الملف
 // (رقم الطلب / order_number / requestnumber / request number ...إلخ) وبيتجاهل كل الأعمدة التانية.
+// بيجيب صفوف جدول معين بأرقام طلبات معينة على دفعات متوازية (كذا طلب مع بعض) بدل ما كل دفعة تستنى اللي قبلها
+async function fetchRowsByOrderNumbersParallel(table, nums, batchSize = 200, concurrency = 6) {
+  const uniq = [...new Set((nums || []).filter(Boolean).map(String))];
+  const batches = [];
+  for (let i = 0; i < uniq.length; i += batchSize) batches.push(uniq.slice(i, i + batchSize));
+  const out = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < batches.length) {
+      const mine = batches[next++];
+      const { data, error } = await supabaseClient.from(table).select('*').in('order_number', mine);
+      if (error) throw error;
+      if (data) out.push(...data);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+  return out;
+}
+
+// ============ مؤشر "جاري الفحص" في تابات التوزيع ============
+// أي فحص بيتم في الخلفية (تكرار / جاهز على الطباعة / الشهادات والمواقف) بيظهر شريط واضح فوق الصفحة،
+// وأي زرار توزيع أو رفع بيتمنع لحد ما الفحص يخلص (عشان النتيجة النهائية تظهر قبل ما تكمل).
+let distCheckBusy = 0;
+const distCheckLabels = [];
+
+function updateDistCheckBanner() {
+  let el = document.getElementById('dist-check-banner');
+  if (distCheckBusy <= 0) { if (el) el.style.display = 'none'; return; }
+  if (!el) {
+    if (!document.getElementById('dist-check-style')) {
+      const st = document.createElement('style');
+      st.id = 'dist-check-style';
+      st.textContent = '@keyframes distCheckSpin { to { transform: rotate(360deg); } }';
+      document.head.appendChild(st);
+    }
+    el = document.createElement('div');
+    el.id = 'dist-check-banner';
+    el.style.cssText = 'position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10000; max-width: 92vw; padding: 10px 18px; border-radius: 10px; background: #f59e0b; color: #1f1300; font-weight: 800; font-size: 14px; display: flex; align-items: center; gap: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.45);';
+    document.body.appendChild(el);
+  }
+  const label = distCheckLabels[distCheckLabels.length - 1] || 'جاري الفحص';
+  el.innerHTML = `<span style="display:inline-block; width:16px; height:16px; border:3px solid rgba(31,19,0,.3); border-top-color:#1f1300; border-radius:50%; animation: distCheckSpin .8s linear infinite;"></span><span>⏳ ${label}... برجاء الانتظار لحد ما الفحص يخلص قبل الرفع أو التوزيع</span>`;
+  el.style.display = 'flex';
+}
+
+async function withDistCheck(label, fn) {
+  distCheckBusy++;
+  distCheckLabels.push(label);
+  updateDistCheckBanner();
+  try { return await fn(); }
+  finally {
+    distCheckBusy--;
+    const i = distCheckLabels.lastIndexOf(label);
+    if (i >= 0) distCheckLabels.splice(i, 1);
+    updateDistCheckBanner();
+  }
+}
+
+// بيرجع true ويوقف الزرار لو فيه فحص شغال دلوقتي
+function distCheckBlocked() {
+  if (distCheckBusy <= 0) return false;
+  alert('⏳ لسه بيتم الفحص (التكرار / الشهادات / المواقف). استنى لحد ما الشريط البرتقالي فوق يختفي وتظهر النتيجة، وبعدين كمّل.');
+  return true;
+}
+
+function distCheckingHtml(text) {
+  return `<p style="color: var(--badge-hold-text); font-weight:800;">⏳ ${text}... برجاء الانتظار</p>`;
+}
+
 function normalizeHeaderKey(key) {
   return key.toString().trim().toLowerCase().replace(/[\s_\-]+/g, '');
 }
@@ -4099,7 +4175,9 @@ function submitQuickPrintOrders(forceCertType) {
 
 // بيدور على أي رقم من parsedPrintOrderNumbers الحالية موجود بالفعل قبل كده في جدول الطباعة (certMasterData)،
 // بغض النظر عن تاريخه أو نوعه، ويعرضهم في لوحة تحذير مع تفاصيل حالتهم/مسؤولهم/نوعهم الحاليين.
-async function renderPrintDuplicatesPanel() {
+function renderPrintDuplicatesPanel(...args) { return withDistCheck('جاري فحص تكرار أرقام الطلبات في جدول الطباعة', () => _renderPrintDuplicatesPanelInner(...args)); }
+
+async function _renderPrintDuplicatesPanelInner() {
   const area = document.getElementById('print-duplicates-area');
   const container = document.getElementById('print-duplicates-panel');
   if (!area || !container) return;
@@ -4110,6 +4188,8 @@ async function renderPrintDuplicatesPanel() {
     window.lastPrintDupNums = [];
     return;
   }
+  area.style.display = 'block';
+  container.innerHTML = distCheckingHtml('جاري فحص أرقام الطلبات');
   // فحص سريع عبر السيرفر بس للأرقام المرفوعة حاليًا (بدل تحميل الجدول كله)
   try { await fetchCertRowsByOrderNumbers(parsedPrintOrderNumbers); } catch (e) { console.warn('فحص تكرار الطباعة:', e.message); }
 
@@ -4272,7 +4352,9 @@ function checkPrintAgainstReady() {
   return _printReadyCheckChain;
 }
 
-async function doPrintReadyCheck() {
+function doPrintReadyCheck(...args) { return withDistCheck('جاري فحص جاهز على الطباعة', () => _doPrintReadyCheckInner(...args)); }
+
+async function _doPrintReadyCheckInner() {
   const toCheck = parsedPrintOrderNumbers.filter(n => !printReadyChecked.has(String(n)));
   if (toCheck.length === 0) return;
 
@@ -4463,6 +4545,7 @@ function applyPrintCountForAdmin(admin) {
 // توزيع تلقائي متوازن: بيقسّم الشيت كله (بنفس ترتيبه) لكتل متتالية على الأدمن المختارين.
 // بدون تارجت: تقسيم متساوي (الباقي بيتوزع واحد واحد على أول الأدمن). مع تارجت: كل واحد ياخد كتلة بالعدد ده.
 function runPrintBalancedDistribution() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (parsedPrintOrderNumbers.length === 0) {
     alert('برجاء رفع ملف أولاً.');
@@ -4629,6 +4712,7 @@ function checkForDuplicatesAndConfirm(orderNumbers) {
 }
 
 async function uploadPrintOrdersToSupabase() {
+  if (distCheckBlocked()) return;
   if (parsedPrintOrderNumbers.length === 0) return;
 
   const printDateEl = document.getElementById('print-batch-date-input');
@@ -5231,6 +5315,7 @@ function pickBalancedByStatus(pool, count) {
 
 // المختارة حسب نصيب كل شركة الفعلي من الطلبات غير الموزّعة بينهم (Largest Remainder Method لدقة أعلى)
 function applyCustomDistRules() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (!ensureCsvUploadDateSelected()) return;
   if (!customDistRules || customDistRules.length === 0) {
@@ -5399,6 +5484,7 @@ function selectAllCsvDistUsers(checked) {
 // توزيع متوازن: كل الطلبات بيتم خلطها بالتبادل بين الشركات أولاً (عشان كل مراجع ياخد خليط من كل الشركات)،
 // بعدين بتتوزع بالتساوي (Round-robin) على المراجعين المختارين، مع وقف عند التارجت لو محدد.
 function runBalancedCsvDistribution() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (!ensureCsvUploadDateSelected()) return;
   if (!parsedCsvData || parsedCsvData.length === 0) {
@@ -5886,6 +5972,7 @@ function interleaveCsvRowsByCompanyAndStatus(rows) {
 }
 
 function runSmartCsvDistribution() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (!ensureCsvUploadDateSelected()) return;
   if (!parsedCsvData || parsedCsvData.length === 0) { alert('برجاء رفع ملف CSV أولاً.'); return; }
@@ -6138,6 +6225,7 @@ function buildCleanUploadRows(rows) {
 }
 
 async function uploadCsvToSupabase() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('رفع/توزيع الطلبات متاح لعمر وموندي فقط'); return; }
   if (parsedCsvData.length === 0) return;
   if (!ensureCsvUploadDateSelected()) return;
@@ -6177,6 +6265,7 @@ async function uploadCsvToSupabase() {
 // إن الملف لسه محتاج يتوزّع دلوقتي)، مع الاحتفاظ بنفس قاعدة استبعاد "مقبول قبل كده" (autoCleanCsvDuplicates
 // اللي بتتشغل تلقائيًا وقت رفع/تعديل الملف بالفعل قبل ما نوصل هنا).
 async function uploadReadyDistributedCsvToSupabase() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('رفع/توزيع الطلبات متاح لعمر وموندي فقط'); return; }
   if (parsedCsvData.length === 0) return;
   if (!ensureCsvUploadDateSelected()) return;
@@ -11983,13 +12072,7 @@ async function verifyAndSelectReadyOrders() {
 async function fetchReadyRowsByOrderNumbers(orderNumbers) {
   const uniq = [...new Set((orderNumbers || []).filter(Boolean).map(String))];
   if (uniq.length === 0) return [];
-  let out = [];
-  for (let i = 0; i < uniq.length; i += 200) {
-    const batch = uniq.slice(i, i + 200);
-    const { data, error } = await supabaseClient.from(READY_TABLE_NAME).select('*').in('order_number', batch);
-    if (error) throw error;
-    if (data) out = out.concat(data);
-  }
+  const out = await fetchRowsByOrderNumbersParallel(READY_TABLE_NAME, uniq);
   mergeRowsIntoReadyMasterData(out);
   return out;
 }
@@ -12198,6 +12281,7 @@ function selectAllReadyDistUsers(checked) {
 
 // توزيع الدفعة كلها على مسؤول واحد من القايمة المنفردة
 function applyReadyDistSingleLayout() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   const sel = document.getElementById('ready-dist-layout-select');
   const layoutValue = sel ? sel.value : '';
@@ -12210,6 +12294,7 @@ function applyReadyDistSingleLayout() {
 
 // توزيع تلقائي متساوي (Round-robin) على الأدمن المختارين، مع وقف عند التارجت لو محدد
 function runReadyDistBalancedDistribution() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (parsedReadyDistNumbers.length === 0) {
     alert('برجاء رفع ملف أولاً.');
@@ -12304,17 +12389,12 @@ function checkReadyDistOtherTables(nums) {
     if (todo.length === 0) return [];
     const found = {};
     try {
-      for (const [table, label] of [[CERT_TABLE_NAME, 'الشهادات'], [MAWAQEF_TABLE_NAME, 'المواقف']]) {
-        for (let i = 0; i < todo.length; i += 200) {
-          const batch = todo.slice(i, i + 200);
-          const { data, error } = await supabaseClient.from(table).select('*').in('order_number', batch);
-          if (error) throw error;
-          (data || []).forEach(row => {
-            const key = String(row.order_number).trim();
-            (found[key] = found[key] || []).push({ source: label, row });
-          });
-        }
-      }
+      const sources = [[CERT_TABLE_NAME, 'الشهادات'], [MAWAQEF_TABLE_NAME, 'المواقف']];
+      const results = await Promise.all(sources.map(([table]) => fetchRowsByOrderNumbersParallel(table, todo, 200, 4)));
+      results.forEach((rows, idx) => rows.forEach(row => {
+        const key = String(row.order_number).trim();
+        (found[key] = found[key] || []).push({ source: sources[idx][1], row });
+      }));
     } catch (e) {
       console.warn('فحص الشهادات/المواقف:', e.message);
       return []; // منعلّمهمش اتفحصوا، يتفحصوا تاني المرة الجاية
@@ -12400,7 +12480,9 @@ function exportReadyDistDuplicatesExcel() {
   XLSX.writeFile(wb, `مستبعد_من_توزيع_جاهز_على_الطباعة_${new Date().toISOString().split('T')[0]}.xlsx`);
 }
 
-async function renderReadyDistDuplicatesPanel() {
+function renderReadyDistDuplicatesPanel(...args) { return withDistCheck('جاري فحص التكرار والشهادات والمواقف', () => _renderReadyDistDuplicatesPanelInner(...args)); }
+
+async function _renderReadyDistDuplicatesPanelInner() {
   const area = document.getElementById('ready-dist-duplicates-area');
   const container = document.getElementById('ready-dist-duplicates-panel');
   if (!area || !container) return;
@@ -12420,11 +12502,20 @@ async function renderReadyDistDuplicatesPanel() {
     }
     return;
   }
-  // فحص سريع عبر السيرفر بس للأرقام المرفوعة حاليًا (بدل تحميل الجدول كله)
-  try { await fetchReadyRowsByOrderNumbers(parsedReadyDistNumbers); } catch (e) { console.warn('فحص تكرار جاهز على الطباعة:', e.message); }
+  // بنفحص بس الأرقام الجديدة اللي لسه ماتفحصتش (الباقي اتفحص قبل كده)، والفحصين (جاهز + شهادات/مواقف) بالتوازي
+  const unchecked = parsedReadyDistNumbers.map(String).filter(n => !readyDistReadyChecked.has(n) || !readyDistOtherChecked.has(n));
+  if (unchecked.length > 0) {
+    area.style.display = 'block';
+    container.innerHTML = distCheckingHtml(`جاري فحص ${unchecked.length} رقم طلب (جاهز على الطباعة + الشهادات + المواقف)`);
+  }
+  const needReady = parsedReadyDistNumbers.map(String).filter(n => !readyDistReadyChecked.has(n));
+  const readyPromise = needReady.length === 0 ? Promise.resolve() :
+    fetchReadyRowsByOrderNumbers(needReady).then(() => needReady.forEach(n => readyDistReadyChecked.add(n)))
+      .catch(e => console.warn('فحص تكرار جاهز على الطباعة:', e.message));
+  const otherPromise = checkReadyDistOtherTables(parsedReadyDistNumbers);
+  const foundOther = (await Promise.all([readyPromise, otherPromise]))[1];
 
   // استبعاد تلقائي: أي رقم موجود في الشهادات أو المواقف بيتشال من الدفعة (وبيتسجل بحالته للإكسيل)
-  const foundOther = await checkReadyDistOtherTables(parsedReadyDistNumbers);
   if (foundOther.length > 0) {
     removeReadyDistNumbersFromBatch(foundOther);
     renderReadyDistPreview(); // بيعيد رسم المعاينة واللوحة دي بالأرقام المتبقية
@@ -12498,6 +12589,7 @@ function resetReadyDistData() {
   parsedReadyDistNumbers = [];
   readyDistExcludedOther = {};
   readyDistOtherChecked = new Set();
+  readyDistReadyChecked = new Set();
   readyDistTypeByNumber = {};
   readyDistLayoutAssignments = {};
   readyDistLayoutSelection = null;
@@ -12562,6 +12654,7 @@ function checkReadyDuplicatesAndConfirm(orderNumbers) {
 }
 
 async function uploadReadyDistOrdersToSupabase() {
+  if (distCheckBlocked()) return;
   if (!canDelete()) { alert('التوزيع متاح لعمر وموندي فقط'); return; }
   if (parsedReadyDistNumbers.length === 0) return;
 
@@ -12576,7 +12669,10 @@ async function uploadReadyDistOrdersToSupabase() {
     // فحص التكرار: نجيب بس الصفوف اللي أرقامها مطابقة للأرقام المطلوب رفعها (سريع)،
     // بدل تحميل الجدول كله - ثم نفصل الجديد عن المكرر
     if (btn) btn.innerText = 'جاري فحص التكرار...';
-    try { await fetchReadyRowsByOrderNumbers(parsedReadyDistNumbers); } catch (e) { console.warn('فحص التكرار:', e.message); }
+    const notCheckedYet = parsedReadyDistNumbers.map(String).filter(n => !readyDistReadyChecked.has(n));
+    if (notCheckedYet.length > 0) {
+      try { await fetchReadyRowsByOrderNumbers(notCheckedYet); notCheckedYet.forEach(n => readyDistReadyChecked.add(n)); } catch (e) { console.warn('فحص التكرار:', e.message); }
+    }
     // استبعاد أي رقم موجود في الشهادات أو المواقف (لو لسه ماتفحصش)
     if (btn) btn.innerText = 'جاري فحص الشهادات والمواقف...';
     const foundOtherNow = await checkReadyDistOtherTables(parsedReadyDistNumbers);

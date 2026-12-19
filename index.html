@@ -1104,10 +1104,12 @@
             </div>
             <div style="min-width: 220px;">
               <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">🗂️ نوع الشهادة</label>
-              <select id="ready-dist-cert-type-select" class="filter-select" style="width: 100%;">
-                <option value="عادي">🖨️ عادي</option>
-                <option value="تعمير">📠 تعمير</option>
+              <select id="ready-dist-cert-type-select" class="filter-select" style="width: 100%;" onchange="renderReadyDistPreview()">
+                <option value="auto">🔄 تلقائي (من عمود "الشركة")</option>
+                <option value="عادي">🖨️ عادي (للكل)</option>
+                <option value="تعمير">📠 تعمير (للكل)</option>
               </select>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">تلقائي: لو عمود "الشركة" فيه تعمير أو امتياز يبقى تعمير، وأي حاجة تانية عادي.</div>
             </div>
           </div>
         </div>
@@ -1191,7 +1193,7 @@
           <h3 style="margin-bottom: 10px; font-size: 16px;">معاينة أرقام الطلبات (<span id="ready-dist-count">0</span> طلب)</h3>
           <div style="max-height: 300px; overflow-y: auto; margin-bottom: 20px; border: 1px solid var(--card-border); border-radius: 8px;">
             <table>
-              <thead><tr><th>رقم الطلب</th><th>المسؤول المخصص</th></tr></thead>
+              <thead><tr><th>رقم الطلب</th><th>المسؤول المخصص</th><th>النوع</th></tr></thead>
               <tbody id="ready-dist-preview-tbody"></tbody>
             </table>
           </div>

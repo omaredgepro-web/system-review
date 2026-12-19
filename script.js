@@ -5643,6 +5643,46 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
+// ===== نسبة "تم إعادة المراجعة" مقابل "جاري المراجعة" =====
+// لو متحددة، الترتيب (الأقدم تاريخ إرسال الأول) بيتعمل جوه كل حالة لوحدها، وبعدين الحالتين بيتخلطوا بالنسبة دي،
+// عشان لما العدد المطلوب يقف (تارجت / عدد طلبات) متبقاش الدفعة كلها حالة واحدة بس لإنها الأقدم.
+const SMART_DIST_RATIO_KEY = 'smart_dist_rereview_ratio_v1';
+
+function getSmartDistRereviewRatio() {
+  const el = typeof document !== 'undefined' ? document.getElementById('smart-dist-ratio-input') : null;
+  let raw = el ? el.value : _readCache(SMART_DIST_RATIO_KEY);
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const n = parseFloat(raw);
+  return isNaN(n) ? null : Math.min(100, Math.max(0, n)) / 100;
+}
+
+function saveSmartDistRatio(value) {
+  _writeCache(SMART_DIST_RATIO_KEY, String(value).trim());
+  renderSmartDistMatches();
+}
+
+function isRereviewRow(row) {
+  const st = normalizeArabicForMatch(row.status || row['الحالة'] || row['حالة المراجعة'] || '');
+  return st.includes('اعاده'); // "تم إعادة المراجعة" بعد التطبيع
+}
+
+// items: [{row, i, ts}] -> مترتبين: الأقدم أولاً، ومخلوطين بنسبة إعادة المراجعة لو متحددة
+function smartDistOrderItems(items, ratio) {
+  const byDate = (a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i);
+  if (ratio === null) return items.slice().sort(byDate);
+  const A = items.filter(x => isRereviewRow(x.row)).sort(byDate); // تم إعادة المراجعة
+  const B = items.filter(x => !isRereviewRow(x.row)).sort(byDate); // جاري المراجعة وغيره
+  const out = [];
+  let acc = 0, ia = 0, ib = 0;
+  while (ia < A.length || ib < B.length) {
+    acc += ratio;
+    if (acc >= 1 - 1e-9 && ia < A.length) { out.push(A[ia++]); acc -= 1; }
+    else if (ib < B.length) out.push(B[ib++]);
+    else { out.push(A[ia++]); acc = 0; }
+  }
+  return out;
+}
+
 function getSmartDistRules() {
   const saved = _readCache(SMART_DIST_RULES_KEY);
   return Array.isArray(saved) ? saved : DEFAULT_SMART_DIST_RULES.map(r => ({ ...r }));
@@ -5750,6 +5790,12 @@ function pickSmartDistRuleCompany(index, value) {
 function renderSmartDistRules() {
   const container = document.getElementById('smart-dist-rules-list');
   if (!container) return;
+  const ratioEl = document.getElementById('smart-dist-ratio-input');
+  if (ratioEl && document.activeElement !== ratioEl && ratioEl.dataset.loaded !== '1') {
+    const saved = _readCache(SMART_DIST_RATIO_KEY);
+    if (saved !== null && saved !== undefined) ratioEl.value = saved;
+    ratioEl.dataset.loaded = '1';
+  }
   const rules = getSmartDistRules();
   const selected = getSmartDistSelectedUsers();
   const inp = 'class="filter-select" style="padding: 5px 8px; font-size: 13px; width: 100%; box-sizing: border-box;"';
@@ -5932,7 +5978,9 @@ function renderSmartDistMatches() {
   const keys = Object.keys(groups);
   const typeCounts = { company: 0, center: 0, directorate: 0 };
   parsedCsvData.forEach(row => { typeCounts[classifyCsvEntityType(getCsvRowCompany(row))]++; });
-  const typeInfo = `<div>🧩 في الملف: ${CSV_ENTITY_TYPES.map(t => `${typeCounts[t.key]} طلب ${t.label}`).join('، ')}</div>`;
+  const nRe = parsedCsvData.filter(isRereviewRow).length;
+  const statusInfo = `<div>📊 حالات الملف: ${nRe} تم إعادة المراجعة، ${parsedCsvData.length - nRe} جاري المراجعة وغيرها</div>`;
+  const typeInfo = statusInfo + `<div>🧩 في الملف: ${CSV_ENTITY_TYPES.map(t => `${typeCounts[t.key]} طلب ${t.label}`).join('، ')}</div>`;
   container.innerHTML = sendInfo + typeInfo + (keys.length === 0
     ? '<div>مفيش جهات في الملف الحالي بتطابق القواعد.</div>'
     : keys.map(i => {
@@ -5999,12 +6047,17 @@ function runSmartCsvDistribution() {
   const tieRank = {};
   tieOrder.forEach((u, i) => tieRank[u] = i);
   let rotation = 0;
-  const pickLeastLoaded = (candidates) => {
+  // عدد كل حالة (إعادة مراجعة / غيرها) عند كل مراجع، عشان توزيع الحالتين يبقى متوازن عند كل شخص مش بس في الإجمالي
+  const statusCount = { A: {}, B: {} };
+  selectedUsers.forEach(u => { statusCount.A[u] = 0; statusCount.B[u] = 0; });
+  const statusOf = row => (isRereviewRow(row) ? 'A' : 'B');
+  const pickLeastLoaded = (candidates, row) => {
     let best = null;
+    const st = row ? statusOf(row) : null;
     for (let i = 0; i < candidates.length; i++) {
       const u = candidates[(rotation + i) % candidates.length];
       if (counts[u] >= capOf(u)) continue;
-      if (best === null || counts[u] < counts[best]) best = u;
+      if (best === null || counts[u] < counts[best] || (st && counts[u] === counts[best] && statusCount[st][u] < statusCount[st][best])) best = u;
     }
     return best;
   };
@@ -6012,6 +6065,7 @@ function runSmartCsvDistribution() {
     row[reviewerColKey] = user;
     row.reviewer = user;
     counts[user]++;
+    statusCount[statusOf(row)][user]++;
     rotation = (rotation + 1) % selectedUsers.length;
   };
 
@@ -6038,6 +6092,7 @@ function runSmartCsvDistribution() {
     constrained[idx].rows.push(row);
   });
 
+  const rereviewRatio = getSmartDistRereviewRatio(); // null = ترتيب بالتاريخ بس
   const sendKey = findCsvSendDateKey(parsedCsvData);
   const sendTs = row => (sendKey ? parseSendDateTs(row[sendKey]) : NaN);
 
@@ -6051,9 +6106,7 @@ function runSmartCsvDistribution() {
     .sort((a, b) => (a.isRest - b.isRest) || a.limit - b.limit || b.rows.length - a.rows.length)
     .forEach(({ label, ruleKey, isRest, limit, max, perPerson, users: ruleUsers, rows: allGroupRows }) => {
       // ترتيب الطلبات بتاريخ إرسال الشركة: الأقدم الأول (اللي مفيش له تاريخ في الآخر)، وبعدين ناخد العدد المطلوب بس
-      const sorted = allGroupRows
-        .map((row, i) => ({ row, i, ts: sendTs(row) }))
-        .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+      const sorted = smartDistOrderItems(allGroupRows.map((row, i) => ({ row, i, ts: sendTs(row) })), rereviewRatio);
       const picked = max > 0 ? sorted.slice(0, max) : sorted;
       const rows = picked.map(x => x.row);
       const skipped = allGroupRows.length - rows.length; // اللي برة العدد المطلوب، بيفضل من غير مراجع
@@ -6093,7 +6146,8 @@ function runSmartCsvDistribution() {
           if (perPerson > 0 ? local[u] >= perPerson : counts[u] >= capOf(u)) continue;
           // قواعد "باقي ..." بتوازن على الحمل الكلي، والباقي بتقسم بالتساوي جوه المجموعة
           const load = isRest ? counts : local;
-          if (user === null || load[u] < load[user]) user = u;
+          const st = statusOf(row);
+          if (user === null || load[u] < load[user] || (load[u] === load[user] && statusCount[st][u] < statusCount[st][user])) user = u;
         }
         if (!user) break;
         assign(row, user);
@@ -6113,25 +6167,22 @@ function runSmartCsvDistribution() {
   // 2) باقي الشركات: نفس التوزيع المتوازن على كل المختارين (اللي حمله أقل ياخد الأول)
   // ترتيب بتاريخ إرسال الشركة: الأقدم الأول في كل الشركات (اللي مفيش له تاريخ في الآخر)، فلو التارجت وقف التوزيع
   // اللي بيفضل من غير مراجع هو الأحدث
-  const freeSorted = freeRows
-    .map((row, i) => ({ row, i, ts: sendTs(row) }))
-    .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+  const freeSorted = smartDistOrderItems(freeRows.map((row, i) => ({ row, i, ts: sendTs(row) })), rereviewRatio);
   const typePools = {};
   CSV_ENTITY_TYPES.forEach(t => typePools[t.key] = getSmartDistAutoPool(t.key, dedicated, selectedUsers));
   for (const { row } of freeSorted) {
-    const user = pickLeastLoaded(typePools[classifyCsvEntityType(getCsvRowCompany(row))]);
+    const user = pickLeastLoaded(typePools[classifyCsvEntityType(getCsvRowCompany(row))], row);
     if (!user) continue; // نوع ده خلص مكانه، بنكمل الباقي للأنواع التانية
     assign(row, user);
   }
   // 3) تكملة التارجت: أي مراجع لسه تحت التارجت ياخد من الطلبات اللي فاضلة (أي نوع، الأقدم الأول)
   // ماعدا الطلبات اللي القاعدة نفسها حددت إنها برة العدد المطلوب
-  const leftoverPool = distributableRows
+  const leftoverPool = smartDistOrderItems(distributableRows
     .filter(r => !r.reviewer && !maxSkippedRows.has(r))
-    .map((row, i) => ({ row, i, ts: sendTs(row) }))
-    .sort((a, b) => (isNaN(a.ts) - isNaN(b.ts)) || (a.ts - b.ts) || (a.i - b.i));
+    .map((row, i) => ({ row, i, ts: sendTs(row) })), rereviewRatio);
   const topUpByUser = {};
   for (const { row } of leftoverPool) {
-    const user = pickLeastLoaded(selectedUsers);
+    const user = pickLeastLoaded(selectedUsers, row);
     if (!user) break; // كل المراجعين وصلوا للتارجت
     assign(row, user);
     topUpRows.add(row);
